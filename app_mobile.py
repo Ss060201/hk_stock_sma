@@ -2881,8 +2881,7 @@ if not current_code:
             except Exception:
                 pass
 
-        # Shared Avg overview.  Dtor/Damp history ends at t-1 inside the
-        # calculation helper, so the current observation never enters sum.
+        # Shared Avg overview. Ttor/Tamp use exactly t-14..t-1, never t.
         _avg_overview_rows_m = []
         if _all_done_m:
             for _payload_m in _rows_payload_m:
@@ -2913,7 +2912,7 @@ if not current_code:
 
         render_avg_overview_table(st, _avg_overview_rows_m, key="avg_overview_mobile")
         if _avg_overview_rows_m:
-            st.caption("Dtor / Damp 歷史總和不包含基準日。")
+            st.caption("Ttor / Tamp 使用前 14 個交易日總和，不包含基準日。")
             st.divider()
 
         # Step B：串行渲染卡片（HTML DOM 必須主線程；若 Step A 失敗，串行降級也能正常出卡）

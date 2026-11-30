@@ -3,7 +3,12 @@ import unittest
 import numpy as np
 import pandas as pd
 
-from avg_overview import calculate_avg_overview_metrics, render_avg_overview_table
+from avg_overview import (
+    build_avg_overview_frame,
+    calculate_avg_overview_metrics,
+    render_avg_overview_table,
+    sort_and_filter_avg_overview_frame,
+)
 
 
 def make_frame(periods=12):
@@ -23,45 +28,43 @@ def make_frame(periods=12):
 
 
 class AvgOverviewTests(unittest.TestCase):
-    def test_dtor_and_damp_denominators_exclude_current_day(self):
-        frame = make_frame(4)
-        frame["High"] = [30.0, 20.0, 19.0, 18.0]
-        frame["Close"] = [29.0, 19.0, 18.0, 17.0]
-        frame["Turnover_Rate"] = [10.0, 20.0, 30.0, 100.0]
-        frame["AMP"] = [1.0, 2.0, 3.0, 40.0]
+    def test_ttor_and_tamp_use_previous_14_days_and_exclude_current(self):
+        frame = make_frame(15)
+        frame["High"] = np.linspace(30.0, 16.0, 15)
+        frame["Close"] = np.linspace(29.0, 15.0, 15)
+        frame["Turnover_Rate"] = list(range(1, 15)) + [100.0]
+        frame["AMP"] = list(range(2, 30, 2)) + [40.0]
         row = calculate_avg_overview_metrics(frame, "0005")
-        self.assertAlmostEqual(row["Dtor"], 100.0 / 60.0 * 100.0)
-        self.assertAlmostEqual(row["Damp"], 40.0 / 6.0 * 100.0)
+        self.assertAlmostEqual(row["Ttor"], 14.0 * 100.0 / sum(range(1, 15)) * 100.0)
+        self.assertAlmostEqual(row["Tamp"], 14.0 * 40.0 / sum(range(2, 30, 2)) * 100.0)
 
     def test_current_value_does_not_change_historical_denominator(self):
-        frame = make_frame(4)
-        frame["High"] = [30.0, 20.0, 19.0, 18.0]
-        frame["Close"] = [29.0, 19.0, 18.0, 17.0]
+        frame = make_frame(15)
+        frame["High"] = np.linspace(30.0, 16.0, 15)
+        frame["Close"] = np.linspace(29.0, 15.0, 15)
         first = calculate_avg_overview_metrics(frame, "0005")
         frame.loc[frame.index[-1], "Turnover_Rate"] *= 1000
         frame.loc[frame.index[-1], "AMP"] *= 1000
         second = calculate_avg_overview_metrics(frame, "0005")
-        self.assertAlmostEqual(second["Dtor"] / first["Dtor"], 1000.0)
-        self.assertAlmostEqual(second["Damp"] / first["Damp"], 1000.0)
+        self.assertAlmostEqual(second["Ttor"] / first["Ttor"], 1000.0)
+        self.assertAlmostEqual(second["Tamp"] / first["Tamp"], 1000.0)
 
     def test_insufficient_history_and_zero_denominator_return_nan(self):
         frame = make_frame(1)
         frame["Turnover_Rate"] = 0.0
         frame["AMP"] = 0.0
         row = calculate_avg_overview_metrics(frame, "0005")
-        self.assertTrue(np.isnan(row["Dtor"]))
-        self.assertTrue(np.isnan(row["Damp"]))
+        self.assertTrue(np.isnan(row["Ttor"]))
+        self.assertTrue(np.isnan(row["Tamp"]))
         self.assertTrue(np.isnan(row["Dpnc/d"]))
 
-    def test_nan_history_uses_only_valid_allowed_observations(self):
-        frame = make_frame(4)
-        frame["High"] = [30.0, 20.0, 19.0, 18.0]
-        frame["Close"] = [29.0, 19.0, 18.0, 17.0]
-        frame["Turnover_Rate"] = [10.0, np.nan, 30.0, 100.0]
-        frame["AMP"] = [1.0, np.nan, 3.0, 40.0]
+    def test_nan_inside_required_14_day_history_returns_nan(self):
+        frame = make_frame(15)
+        frame.loc[frame.index[5], "Turnover_Rate"] = np.nan
+        frame.loc[frame.index[7], "AMP"] = np.nan
         row = calculate_avg_overview_metrics(frame, "0005")
-        self.assertAlmostEqual(row["Dtor"], 100.0 / 40.0 * 100.0)
-        self.assertAlmostEqual(row["Damp"], 40.0 / 4.0 * 100.0)
+        self.assertTrue(np.isnan(row["Ttor"]))
+        self.assertTrue(np.isnan(row["Tamp"]))
 
     def test_ref_date_excludes_future_and_iid_counts_trading_rows(self):
         frame = make_frame(8)
@@ -95,6 +98,17 @@ class AvgOverviewTests(unittest.TestCase):
             def markdown(self, value):
                 self.calls.append(("markdown", value))
 
+            def selectbox(self, label, options, key):
+                self.calls.append(("selectbox", key))
+                return options[0]
+
+            def checkbox(self, label, value, key):
+                self.calls.append(("checkbox", key))
+                return value
+
+            def info(self, value):
+                self.calls.append(("info", value))
+
             def dataframe(self, value, **kwargs):
                 self.calls.append(("dataframe", kwargs))
 
@@ -106,6 +120,31 @@ class AvgOverviewTests(unittest.TestCase):
         self.assertEqual(len(dataframe_calls), 2)
         self.assertEqual(dataframe_calls[0][1]["key"], "desktop")
         self.assertEqual(dataframe_calls[1][1]["key"], "mobile")
+
+    def test_threshold_filters_and_metric_sorting(self):
+        frame = build_avg_overview_frame(
+            [
+                {"Code": "A", "Ttor": 300.0, "Tamp": 60.0, "Dpnc": -2.0},
+                {"Code": "B", "Ttor": 30.0, "Tamp": 20.0, "Dpnc": 5.0},
+                {"Code": "C", "Ttor": 100.0, "Tamp": 30.0, "Dpnc": 1.0},
+            ]
+        )
+        self.assertEqual(
+            sort_and_filter_avg_overview_frame(frame, "Ttor > 250%")["Code"].tolist(),
+            ["A"],
+        )
+        self.assertEqual(
+            sort_and_filter_avg_overview_frame(frame, "Ttor < 40%")["Code"].tolist(),
+            ["B"],
+        )
+        self.assertEqual(
+            sort_and_filter_avg_overview_frame(frame, "Tamp < 40%")["Code"].tolist(),
+            ["B", "C"],
+        )
+        self.assertEqual(
+            sort_and_filter_avg_overview_frame(frame, "Dpnc (%)", descending=True)["Code"].tolist(),
+            ["B", "C", "A"],
+        )
 
 
 if __name__ == "__main__":

@@ -7091,7 +7091,7 @@ elif current_page == "home":
 
         render_avg_overview_table(st, avg_overview_rows, key="avg_overview_desktop")
         if avg_overview_rows:
-            st.caption("Dtor / Damp 的歷史總和由最近峰值日至基準日前一交易日計算，不包含基準日。")
+            st.caption("Ttor / Tamp 使用前 14 個交易日（t-14…t-1）的總和，不包含基準日。")
             st.divider()
 
         if not summary_rows:

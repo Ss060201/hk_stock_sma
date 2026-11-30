@@ -13,6 +13,7 @@ SHORT_WINDOW = 3
 SHORT_OUTPUTS = 3
 LONG_WINDOW = 5
 LONG_OUTPUTS = 5
+HISTORY_SUM_DAYS = 14
 
 OVERVIEW_COLUMNS = [
     "Code",
@@ -20,8 +21,8 @@ OVERVIEW_COLUMNS = [
     "IID (d)",
     "Dpnc",
     "Dpnc/d",
-    "Dtor",
-    "Damp",
+    "Ttor",
+    "Tamp",
     "Davgs1",
     "Davgs2",
     "Davgs3",
@@ -35,8 +36,8 @@ OVERVIEW_COLUMNS = [
 PERCENT_COLUMNS = [
     "Dpnc",
     "Dpnc/d",
-    "Dtor",
-    "Damp",
+    "Ttor",
+    "Tamp",
     "Davgs1",
     "Davgs2",
     "Davgs3",
@@ -45,6 +46,18 @@ PERCENT_COLUMNS = [
     "Davgl3",
     "Davgl4",
     "Davgl5",
+]
+
+SORT_MODES = [
+    "原始順序",
+    "Dpnc (%)",
+    "IID (d)",
+    "Davgs1",
+    "Davgs2",
+    "Davgs3",
+    "Ttor > 250%",
+    "Ttor < 40%",
+    "Tamp < 40%",
 ]
 
 
@@ -87,20 +100,20 @@ def _window_deviation(avg: pd.Series, anchor: int, window: int) -> float:
 
 
 def _current_over_history(current: object, history: pd.Series) -> float:
-    """Current value divided by a historical sum that excludes current day."""
+    """Return 14 * current / sum(previous 14 trading days), in percent."""
     try:
         current_value = float(current)
     except (TypeError, ValueError):
         return float("nan")
     if not np.isfinite(current_value):
         return float("nan")
-    clean_history = pd.to_numeric(history, errors="coerce").dropna()
-    if clean_history.empty:
+    clean_history = pd.to_numeric(history, errors="coerce")
+    if len(clean_history) != HISTORY_SUM_DAYS or clean_history.isna().any():
         return float("nan")
     denominator = float(clean_history.sum())
     if not np.isfinite(denominator) or denominator == 0:
         return float("nan")
-    return current_value / denominator * 100.0
+    return HISTORY_SUM_DAYS * current_value / denominator * 100.0
 
 
 def calculate_avg_overview_metrics(
@@ -111,9 +124,10 @@ def calculate_avg_overview_metrics(
 ) -> Dict[str, Any]:
     """Calculate one row for the Avg overview.
 
-    The Dtor/Damp denominator is the peak-to-yesterday slice.  The current
-    observation is intentionally excluded, while its TOR/AMP remains the
-    numerator.  IID is an observation-position difference (trading days).
+    Ttor/Tamp compare the current value with the average of the previous
+    14 trading days.  Their denominator slice is exactly t-14..t-1, so the
+    current observation never enters the sum.  IID is an observation-position
+    difference (trading days).
     """
     result = _empty_result(code)
     if df is None or not isinstance(df, pd.DataFrame) or df.empty:
@@ -158,12 +172,12 @@ def calculate_avg_overview_metrics(
     result["Dpnc"] = (current_price / peak_price - 1.0) * 100.0 if peak_price != 0 else float("nan")
     result["Dpnc/d"] = result["Dpnc"] / iid if iid > 0 else float("nan")
 
-    # History ends at current_pos - 1.  This is the explicit no-current-day rule.
-    history_slice = slice(peak_pos, current_pos)
+    # Exactly 14 prior trading rows, ending at t-1.  Never include t.
+    history_slice = slice(current_pos - HISTORY_SUM_DAYS, current_pos)
     turnover = _as_numeric(work, "Turnover_Rate")
     amplitude = _as_numeric(work, "AMP")
-    result["Dtor"] = _current_over_history(turnover.iloc[current_pos], turnover.iloc[history_slice])
-    result["Damp"] = _current_over_history(amplitude.iloc[current_pos], amplitude.iloc[history_slice])
+    result["Ttor"] = _current_over_history(turnover.iloc[current_pos], turnover.iloc[history_slice])
+    result["Tamp"] = _current_over_history(amplitude.iloc[current_pos], amplitude.iloc[history_slice])
 
     avg = _daily_average(work)
     for offset in range(SHORT_OUTPUTS):
@@ -186,12 +200,57 @@ def build_avg_overview_frame(rows: Iterable[Dict[str, Any]]) -> pd.DataFrame:
     return frame[OVERVIEW_COLUMNS]
 
 
+def sort_and_filter_avg_overview_frame(
+    frame: pd.DataFrame,
+    mode: str,
+    descending: bool = True,
+) -> pd.DataFrame:
+    """Apply the overview's user-selected metric sort or threshold filter."""
+    if frame is None or frame.empty or mode == "原始順序":
+        return frame
+    rules = {
+        "Ttor > 250%": ("Ttor", lambda s: s > 250.0, False),
+        "Ttor < 40%": ("Ttor", lambda s: s < 40.0, True),
+        "Tamp < 40%": ("Tamp", lambda s: s < 40.0, True),
+    }
+    if mode in rules:
+        column, predicate, ascending = rules[mode]
+        numeric = pd.to_numeric(frame[column], errors="coerce")
+        filtered = frame.loc[numeric.notna() & predicate(numeric)].copy()
+        return filtered.sort_values(column, ascending=ascending, na_position="last", kind="stable")
+    metric_columns = {
+        "Dpnc (%)": "Dpnc",
+        "IID (d)": "IID (d)",
+        "Davgs1": "Davgs1",
+        "Davgs2": "Davgs2",
+        "Davgs3": "Davgs3",
+    }
+    column = metric_columns.get(mode)
+    if column is None:
+        return frame
+    return frame.sort_values(column, ascending=not descending, na_position="last", kind="stable")
+
+
 def render_avg_overview_table(st_module: Any, rows: Iterable[Dict[str, Any]], key: str) -> None:
     """Render the shared horizontally scrollable overview table."""
     frame = build_avg_overview_frame(rows)
     if frame.empty:
         return
     st_module.markdown("### Avg（每日均值）变化率总览")
+    mode = st_module.selectbox(
+        "排序／篩選",
+        SORT_MODES,
+        key=f"{key}_sort_mode",
+    )
+    descending = st_module.checkbox(
+        "數值排序使用遞減",
+        value=True,
+        key=f"{key}_sort_desc",
+    )
+    frame = sort_and_filter_avg_overview_frame(frame, mode, descending)
+    if frame.empty:
+        st_module.info("沒有符合目前條件的股票。")
+        return
     formatters = {"Price": "{:.2f}", "IID (d)": "{:.0f}"}
     formatters.update({column: "{:+.2f}%" for column in PERCENT_COLUMNS})
 
