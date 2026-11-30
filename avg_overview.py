@@ -33,6 +33,12 @@ OVERVIEW_COLUMNS = [
     "Davgl5",
 ]
 
+INTERNAL_ALERT_COLUMNS = [
+    "_Ttor_gt250_3d",
+    "_Ttor_lt40_3d",
+    "_Tamp_lt40_3d",
+]
+
 PERCENT_COLUMNS = [
     "Dpnc",
     "Dpnc/d",
@@ -55,14 +61,15 @@ SORT_MODES = [
     "Davgs1",
     "Davgs2",
     "Davgs3",
-    "Ttor > 250%",
-    "Ttor < 40%",
-    "Tamp < 40%",
+    "Ttor 連續3天 > 250%",
+    "Ttor 連續3天 < 40%",
+    "Tamp 連續3天 < 40%",
 ]
 
 
 def _empty_result(code: object) -> Dict[str, Any]:
     result: Dict[str, Any] = {column: float("nan") for column in OVERVIEW_COLUMNS}
+    result.update({column: False for column in INTERNAL_ALERT_COLUMNS})
     result["Code"] = str(code or "").strip().upper()
     return result
 
@@ -99,6 +106,22 @@ def _window_deviation(avg: pd.Series, anchor: int, window: int) -> float:
     return (window * anchor_value - denominator) / denominator * 100.0
 
 
+def _prior_window_deviation(avg: pd.Series, anchor: int, window: int) -> float:
+    """Compare anchor Avg with the sum of the preceding window, excluding anchor."""
+    start = anchor - window
+    if start < 0 or anchor < 0 or anchor >= len(avg):
+        return float("nan")
+    values = pd.to_numeric(avg.iloc[start:anchor], errors="coerce")
+    anchor_value = pd.to_numeric(pd.Series([avg.iloc[anchor]]), errors="coerce").iloc[0]
+    if len(values) != window or values.isna().any() or pd.isna(anchor_value):
+        return float("nan")
+    denominator = float(values.sum())
+    anchor_value = float(anchor_value)
+    if not np.isfinite(denominator) or denominator == 0 or not np.isfinite(anchor_value):
+        return float("nan")
+    return (window * anchor_value - denominator) / denominator * 100.0
+
+
 def _current_over_history(current: object, history: pd.Series) -> float:
     """Return 14 * current / sum(previous 14 trading days), in percent."""
     try:
@@ -114,6 +137,20 @@ def _current_over_history(current: object, history: pd.Series) -> float:
     if not np.isfinite(denominator) or denominator == 0:
         return float("nan")
     return HISTORY_SUM_DAYS * current_value / denominator * 100.0
+
+
+def _ratio_series(series: pd.Series) -> pd.Series:
+    """Vector of 14 * value(t) / sum(t-14..t-1), expressed in percent."""
+    numeric = pd.to_numeric(series, errors="coerce")
+    history_sum = numeric.shift(1).rolling(HISTORY_SUM_DAYS, min_periods=HISTORY_SUM_DAYS).sum()
+    history_count = numeric.shift(1).rolling(HISTORY_SUM_DAYS, min_periods=HISTORY_SUM_DAYS).count()
+    ratio = HISTORY_SUM_DAYS * numeric / history_sum.replace(0, np.nan) * 100.0
+    return ratio.where(history_count == HISTORY_SUM_DAYS)
+
+
+def _last_three_all(series: pd.Series, predicate: Any) -> bool:
+    values = pd.to_numeric(series, errors="coerce").tail(3)
+    return bool(len(values) == 3 and values.notna().all() and predicate(values).all())
 
 
 def calculate_avg_overview_metrics(
@@ -172,20 +209,25 @@ def calculate_avg_overview_metrics(
     result["Dpnc"] = (current_price / peak_price - 1.0) * 100.0 if peak_price != 0 else float("nan")
     result["Dpnc/d"] = result["Dpnc"] / iid if iid > 0 else float("nan")
 
-    # Exactly 14 prior trading rows, ending at t-1.  Never include t.
-    history_slice = slice(current_pos - HISTORY_SUM_DAYS, current_pos)
     turnover = _as_numeric(work, "Turnover_Rate")
     amplitude = _as_numeric(work, "AMP")
-    result["Ttor"] = _current_over_history(turnover.iloc[current_pos], turnover.iloc[history_slice])
-    result["Tamp"] = _current_over_history(amplitude.iloc[current_pos], amplitude.iloc[history_slice])
+    ttor_series = _ratio_series(turnover)
+    tamp_series = _ratio_series(amplitude)
+    result["Ttor"] = float(ttor_series.iloc[current_pos]) if pd.notna(ttor_series.iloc[current_pos]) else float("nan")
+    result["Tamp"] = float(tamp_series.iloc[current_pos]) if pd.notna(tamp_series.iloc[current_pos]) else float("nan")
+    result["_Ttor_gt250_3d"] = _last_three_all(ttor_series, lambda s: s > 250.0)
+    result["_Ttor_lt40_3d"] = _last_three_all(ttor_series, lambda s: s < 40.0)
+    result["_Tamp_lt40_3d"] = _last_three_all(tamp_series, lambda s: s < 40.0)
 
     avg = _daily_average(work)
     for offset in range(SHORT_OUTPUTS):
         # Davgs1 includes today; Davgs2/3 end one/two trading days earlier.
         result[f"Davgs{offset + 1}"] = _window_deviation(avg, current_pos - offset, SHORT_WINDOW)
-    for offset in range(1, LONG_OUTPUTS + 1):
-        # Every long window ends before today; Davgl1 ends at t-1.
-        result[f"Davgl{offset}"] = _window_deviation(avg, current_pos - offset, LONG_WINDOW)
+    for output_no in range(1, LONG_OUTPUTS + 1):
+        # Design: Davgl1 anchor=n-3 and prior window=n-8..n-4.
+        # Davgl2..5 then advance the anchor backward one trading day each.
+        anchor = current_pos - (output_no + 2)
+        result[f"Davgl{output_no}"] = _prior_window_deviation(avg, anchor, LONG_WINDOW)
     return result
 
 
@@ -197,7 +239,11 @@ def build_avg_overview_frame(rows: Iterable[Dict[str, Any]]) -> pd.DataFrame:
     for column in OVERVIEW_COLUMNS:
         if column not in frame.columns:
             frame[column] = float("nan")
-    return frame[OVERVIEW_COLUMNS]
+    for column in INTERNAL_ALERT_COLUMNS:
+        if column not in frame.columns:
+            frame[column] = False
+        frame[column] = frame[column].fillna(False).astype(bool)
+    return frame[OVERVIEW_COLUMNS + INTERNAL_ALERT_COLUMNS]
 
 
 def sort_and_filter_avg_overview_frame(
@@ -209,14 +255,14 @@ def sort_and_filter_avg_overview_frame(
     if frame is None or frame.empty or mode == "原始順序":
         return frame
     rules = {
-        "Ttor > 250%": ("Ttor", lambda s: s > 250.0, False),
-        "Ttor < 40%": ("Ttor", lambda s: s < 40.0, True),
-        "Tamp < 40%": ("Tamp", lambda s: s < 40.0, True),
+        "Ttor 連續3天 > 250%": ("Ttor", "_Ttor_gt250_3d", False),
+        "Ttor 連續3天 < 40%": ("Ttor", "_Ttor_lt40_3d", True),
+        "Tamp 連續3天 < 40%": ("Tamp", "_Tamp_lt40_3d", True),
     }
     if mode in rules:
-        column, predicate, ascending = rules[mode]
+        column, alert_column, ascending = rules[mode]
         numeric = pd.to_numeric(frame[column], errors="coerce")
-        filtered = frame.loc[numeric.notna() & predicate(numeric)].copy()
+        filtered = frame.loc[numeric.notna() & frame[alert_column].fillna(False)].copy()
         return filtered.sort_values(column, ascending=ascending, na_position="last", kind="stable")
     metric_columns = {
         "Dpnc (%)": "Dpnc",
@@ -251,6 +297,18 @@ def render_avg_overview_table(st_module: Any, rows: Iterable[Dict[str, Any]], ke
     if frame.empty:
         st_module.info("沒有符合目前條件的股票。")
         return
+    alerts = []
+    for _, row in frame.iterrows():
+        code = str(row.get("Code") or "")
+        if bool(row.get("_Ttor_gt250_3d", False)):
+            alerts.append(f"{code}: Ttor 連續3天 > 250%")
+        if bool(row.get("_Ttor_lt40_3d", False)):
+            alerts.append(f"{code}: Ttor 連續3天 < 40%")
+        if bool(row.get("_Tamp_lt40_3d", False)):
+            alerts.append(f"{code}: Tamp 連續3天 < 40%")
+    if alerts:
+        st_module.warning("預警｜" + "；".join(alerts))
+    frame = frame[OVERVIEW_COLUMNS]
     formatters = {"Price": "{:.2f}", "IID (d)": "{:.0f}"}
     formatters.update({column: "{:+.2f}%" for column in PERCENT_COLUMNS})
 

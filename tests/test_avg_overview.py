@@ -81,14 +81,20 @@ class AvgOverviewTests(unittest.TestCase):
         row = calculate_avg_overview_metrics(frame, "0005")
         self.assertEqual(row["IID (d)"], 3)
 
-    def test_short_window_includes_today_long_window_does_not(self):
-        frame = make_frame(12)
+    def test_short_window_includes_today_long_window_uses_prior_five_days(self):
+        frame = make_frame(20)
         row_a = calculate_avg_overview_metrics(frame, "0005")
         frame.loc[frame.index[-1], ["Open", "High", "Low", "Close"]] = 9999.0
         row_b = calculate_avg_overview_metrics(frame, "0005")
         self.assertNotEqual(row_a["Davgs1"], row_b["Davgs1"])
         for name in ["Davgl1", "Davgl2", "Davgl3", "Davgl4", "Davgl5"]:
             self.assertAlmostEqual(row_a[name], row_b[name])
+
+        avg = frame[["Open", "High", "Low", "Close"]].mean(axis=1)
+        anchor = len(avg) - 1 - 3
+        prior_sum = avg.iloc[anchor - 5 : anchor].sum()
+        expected = (5 * avg.iloc[anchor] - prior_sum) / prior_sum * 100.0
+        self.assertAlmostEqual(row_b["Davgl1"], expected)
 
     def test_shared_renderer_supports_desktop_and_mobile_calls(self):
         class FakeStreamlit:
@@ -109,6 +115,9 @@ class AvgOverviewTests(unittest.TestCase):
             def info(self, value):
                 self.calls.append(("info", value))
 
+            def warning(self, value):
+                self.calls.append(("warning", value))
+
             def dataframe(self, value, **kwargs):
                 self.calls.append(("dataframe", kwargs))
 
@@ -124,27 +133,42 @@ class AvgOverviewTests(unittest.TestCase):
     def test_threshold_filters_and_metric_sorting(self):
         frame = build_avg_overview_frame(
             [
-                {"Code": "A", "Ttor": 300.0, "Tamp": 60.0, "Dpnc": -2.0},
-                {"Code": "B", "Ttor": 30.0, "Tamp": 20.0, "Dpnc": 5.0},
-                {"Code": "C", "Ttor": 100.0, "Tamp": 30.0, "Dpnc": 1.0},
+                {"Code": "A", "Ttor": 300.0, "Tamp": 60.0, "Dpnc": -2.0, "_Ttor_gt250_3d": True},
+                {"Code": "B", "Ttor": 30.0, "Tamp": 20.0, "Dpnc": 5.0, "_Ttor_lt40_3d": True, "_Tamp_lt40_3d": True},
+                {"Code": "C", "Ttor": 100.0, "Tamp": 30.0, "Dpnc": 1.0, "_Tamp_lt40_3d": True},
             ]
         )
         self.assertEqual(
-            sort_and_filter_avg_overview_frame(frame, "Ttor > 250%")["Code"].tolist(),
+            sort_and_filter_avg_overview_frame(frame, "Ttor 連續3天 > 250%")["Code"].tolist(),
             ["A"],
         )
         self.assertEqual(
-            sort_and_filter_avg_overview_frame(frame, "Ttor < 40%")["Code"].tolist(),
+            sort_and_filter_avg_overview_frame(frame, "Ttor 連續3天 < 40%")["Code"].tolist(),
             ["B"],
         )
         self.assertEqual(
-            sort_and_filter_avg_overview_frame(frame, "Tamp < 40%")["Code"].tolist(),
+            sort_and_filter_avg_overview_frame(frame, "Tamp 連續3天 < 40%")["Code"].tolist(),
             ["B", "C"],
         )
         self.assertEqual(
             sort_and_filter_avg_overview_frame(frame, "Dpnc (%)", descending=True)["Code"].tolist(),
             ["B", "C", "A"],
         )
+
+    def test_three_day_alert_requires_three_consecutive_ratio_hits(self):
+        frame = make_frame(17)
+        frame["High"] = np.linspace(30.0, 14.0, 17)
+        frame["Close"] = np.linspace(29.0, 13.0, 17)
+        frame["Turnover_Rate"] = [1.0] * 14 + [3.0, 3.5, 4.0]
+        frame["AMP"] = [100.0] * 14 + [30.0, 25.0, 20.0]
+        row = calculate_avg_overview_metrics(frame, "0005")
+        self.assertTrue(row["_Ttor_gt250_3d"])
+        self.assertFalse(row["_Ttor_lt40_3d"])
+        self.assertTrue(row["_Tamp_lt40_3d"])
+
+        frame.loc[frame.index[-2], "Turnover_Rate"] = 1.0
+        row_broken = calculate_avg_overview_metrics(frame, "0005")
+        self.assertFalse(row_broken["_Ttor_gt250_3d"])
 
 
 if __name__ == "__main__":
