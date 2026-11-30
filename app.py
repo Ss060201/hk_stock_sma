@@ -32,6 +32,7 @@ from turnover_utils import (
     apply_turnover_rate,
     compute_safe_amplitude,
 )
+from avg_overview import calculate_avg_overview_metrics, render_avg_overview_table
 from watchlist_storage import (
     delete_watchlist_symbol,
     get_watchlist_from_firestore,
@@ -4397,6 +4398,8 @@ def _compute_home_snapshot_for_stock(ticker: str, df: pd.DataFrame, share_base) 
                 tor = float("nan")
             tor_values[f"TOR {p}"] = float(tor) if pd.notna(tor) else float("nan")
 
+    avg_overview = calculate_avg_overview_metrics(work_df, ticker)
+
     dev_history = []
     history_start = max(0, len(work_df) - 6)
     for row_pos in range(history_start, len(work_df)):
@@ -4426,6 +4429,7 @@ def _compute_home_snapshot_for_stock(ticker: str, df: pd.DataFrame, share_base) 
         dev_history.append(row_values)
 
     return {
+        "avg_overview": avg_overview,
         "summary": {
             "Code": ticker,
             "CPRD": prev_close,
@@ -4458,11 +4462,12 @@ def _compute_home_snapshot_for_stock(ticker: str, df: pd.DataFrame, share_base) 
 @st.cache_data(ttl=3600, show_spinner=False)
 def get_home_watchlist_snapshot(watchlist_codes: List[str], ref_date: str) -> Dict[str, Any]:
     summaries: List[Dict[str, Any]] = []
+    avg_overview_rows: List[Dict[str, Any]] = []
     details: Dict[str, Dict[str, Any]] = {}
     diagnostic: Dict[str, str] = {}
 
     if not watchlist_codes:
-        return {"summaries": summaries, "details": details, "diagnostic": diagnostic}
+        return {"summaries": summaries, "avg_overview": avg_overview_rows, "details": details, "diagnostic": diagnostic}
 
     prefetched_status: Dict[str, str] = {}
     try:
@@ -4516,13 +4521,14 @@ def get_home_watchlist_snapshot(watchlist_codes: List[str], ref_date: str) -> Di
                 time.sleep(random.uniform(0.3, 0.7))
             continue
         summaries.append(snapshot["summary"])
+        avg_overview_rows.append(snapshot["avg_overview"])
         details[ticker] = snapshot["detail"]
         # Success: if fetched from live download, small randomized delay to avoid hammering Yahoo.
         # If read from SQLite cache, skip delay entirely to keep home page instant.
         if not is_cached:
             time.sleep(random.uniform(0.35, 0.95))
 
-    return {"summaries": summaries, "details": details, "diagnostic": diagnostic}
+    return {"summaries": summaries, "avg_overview": avg_overview_rows, "details": details, "diagnostic": diagnostic}
 
 def set_current_page(page: str, code: Optional[str] = None):
     # ☢️ L6256 KeyError 紅屏修復 #2：set_current_page 可能在 Nav 點擊時被呼叫（L6250），當時 session_state 可能不完整
@@ -7046,6 +7052,7 @@ elif current_page == "home":
     else:
         snapshot = get_home_watchlist_snapshot(watchlist_list, str(st.session_state.ref_date))
         summary_rows = snapshot.get("summaries", [])
+        avg_overview_rows = snapshot.get("avg_overview", [])
         diagnostic = snapshot.get("diagnostic", {}) or {}
 
         c_btn_1, c_btn_2, c_btn_3 = st.columns([1, 1, 1.2])
@@ -7081,6 +7088,11 @@ elif current_page == "home":
             with st.expander(f"⚠️ {len(diagnostic)} 支股票暫無數據", expanded=False):
                 for tk, msg in sorted(diagnostic.items()):
                     st.caption(f"- `{tk}`：{msg}")
+
+        render_avg_overview_table(st, avg_overview_rows, key="avg_overview_desktop")
+        if avg_overview_rows:
+            st.caption("Dtor / Damp 的歷史總和由最近峰值日至基準日前一交易日計算，不包含基準日。")
+            st.divider()
 
         if not summary_rows:
             st.warning("目前沒有足夠數據可生成收藏股列表。請稍後再試，或檢查收藏清單中的股票代號是否正確。")

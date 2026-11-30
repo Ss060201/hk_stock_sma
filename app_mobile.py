@@ -23,6 +23,7 @@ from firebase_admin.exceptions import FirebaseError
 from streamlit.errors import StreamlitSecretNotFoundError
 from providers import build_default_share_base_provider
 from turnover_utils import TURNOVER_STATUS_CALCULATED, apply_turnover_rate, compute_safe_amplitude
+from avg_overview import calculate_avg_overview_metrics, render_avg_overview_table
 from watchlist_storage import (
     delete_watchlist_symbol,
     get_watchlist_from_firestore,
@@ -2879,6 +2880,41 @@ if not current_code:
                 st.toast(f"總覽並行加載異常（改串行降級）：{type(_e_ppl).__name__}", icon="⚠️")
             except Exception:
                 pass
+
+        # Shared Avg overview.  Dtor/Damp history ends at t-1 inside the
+        # calculation helper, so the current observation never enters sum.
+        _avg_overview_rows_m = []
+        if _all_done_m:
+            for _payload_m in _rows_payload_m:
+                try:
+                    if not _payload_m or not isinstance(_payload_m.get("df"), pd.DataFrame):
+                        continue
+                    _df_avg_m = _payload_m["df"].copy()
+                    if isinstance(_df_avg_m.columns, pd.MultiIndex):
+                        _df_avg_m.columns = _df_avg_m.columns.get_level_values(0)
+                    _df_avg_m.index = pd.to_datetime(_df_avg_m.index, errors="coerce")
+                    _df_avg_m = _df_avg_m.loc[
+                        _df_avg_m.index.notna()
+                        & (_df_avg_m.index <= pd.to_datetime(_ref_date_m))
+                    ].sort_index()
+                    _df_avg_m["AMP"] = compute_safe_amplitude(_df_avg_m)
+                    _sb_avg_m = _payload_m.get("sb")
+                    if _sb_avg_m is not None:
+                        _df_avg_m, _, _ = apply_turnover_rate(_df_avg_m, _sb_avg_m)
+                    _avg_overview_rows_m.append(
+                        calculate_avg_overview_metrics(
+                            _df_avg_m,
+                            _payload_m.get("ticker"),
+                            ref_date=_ref_date_m,
+                        )
+                    )
+                except Exception:
+                    continue
+
+        render_avg_overview_table(st, _avg_overview_rows_m, key="avg_overview_mobile")
+        if _avg_overview_rows_m:
+            st.caption("Dtor / Damp 歷史總和不包含基準日。")
+            st.divider()
 
         # Step B：串行渲染卡片（HTML DOM 必須主線程；若 Step A 失敗，串行降級也能正常出卡）
         _prev_ok_m = False
