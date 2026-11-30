@@ -17,6 +17,7 @@ _DEFAULT_DB_PATH = os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "data", "ohlcv_cache.sqlite"
 )
 _DEFAULT_CACHE_TTL_SEC = int(os.environ.get("OHLCV_CACHE_TTL_SEC", str(15 * 60)))
+CACHE_CALCULATION_VERSION = "tor_amp_total_issued_prev_close_v2"
 _FETCH_TIMEOUT_SEC = 6 * 60
 _MAX_QUEUE_ATTEMPTS = 3
 
@@ -29,7 +30,8 @@ CREATE TABLE IF NOT EXISTS ohlcv_cache (
     source            TEXT,
     rows              INTEGER NOT NULL DEFAULT 0,
     last_valid_close  REAL,
-    last_trade_date   TEXT
+    last_trade_date   TEXT,
+    calc_version      TEXT
 );
 
 CREATE TABLE IF NOT EXISTS async_fetch_queue (
@@ -100,6 +102,9 @@ def ensure_schema(db_path: Optional[str] = None) -> None:
     with get_db(db_path) as conn:
         cur = conn.executescript(_SCHEMA_SQL)
         cur.close()
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(ohlcv_cache)")}
+        if "calc_version" not in columns:
+            conn.execute("ALTER TABLE ohlcv_cache ADD COLUMN calc_version TEXT")
 
 
 def _df_to_parquet_blob(df: pd.DataFrame) -> bytes:
@@ -194,8 +199,8 @@ def upsert_ohlcv(
         try:
             conn.execute(
                 """
-                INSERT INTO ohlcv_cache(symbol,df_parquet,share_base,last_refresh_ts,source,rows,last_valid_close,last_trade_date)
-                VALUES(?,?,?,?,?,?,?,?)
+                INSERT INTO ohlcv_cache(symbol,df_parquet,share_base,last_refresh_ts,source,rows,last_valid_close,last_trade_date,calc_version)
+                VALUES(?,?,?,?,?,?,?,?,?)
                 ON CONFLICT(symbol) DO UPDATE SET
                     df_parquet=excluded.df_parquet,
                     share_base=excluded.share_base,
@@ -203,7 +208,8 @@ def upsert_ohlcv(
                     source=excluded.source,
                     rows=excluded.rows,
                     last_valid_close=excluded.last_valid_close,
-                    last_trade_date=excluded.last_trade_date
+                    last_trade_date=excluded.last_trade_date,
+                    calc_version=excluded.calc_version
                 """,
                 (
                     symbol,
@@ -214,6 +220,7 @@ def upsert_ohlcv(
                     int(len(df)),
                     last_valid_close,
                     last_trade_date,
+                    CACHE_CALCULATION_VERSION,
                 ),
             )
             conn.execute(
@@ -248,12 +255,16 @@ def get_cached_ohlcv(
     now = _utc_now_ts()
     with get_db(db_path) as conn:
         row = conn.execute(
-            "SELECT df_parquet,share_base,last_refresh_ts FROM ohlcv_cache WHERE symbol=?",
+            "SELECT df_parquet,share_base,last_refresh_ts,calc_version FROM ohlcv_cache WHERE symbol=?",
             (symbol,),
         ).fetchone()
         if row is None:
             if bump_stats:
                 _bump_stat(conn, "cache_miss", 1)
+            return None, None, "MISS"
+        if row["calc_version"] != CACHE_CALCULATION_VERSION:
+            if bump_stats:
+                _bump_stat(conn, "cache_version_miss", 1)
             return None, None, "MISS"
         age = now - int(row["last_refresh_ts"])
         if max_age_sec is None or age <= max_age_sec:

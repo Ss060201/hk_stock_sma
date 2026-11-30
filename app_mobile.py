@@ -22,7 +22,12 @@ from typing import Dict, Any, Optional, List, Tuple
 from firebase_admin.exceptions import FirebaseError
 from streamlit.errors import StreamlitSecretNotFoundError
 from providers import build_default_share_base_provider
-from turnover_utils import TURNOVER_STATUS_CALCULATED, apply_turnover_rate, compute_safe_amplitude
+from turnover_utils import (
+    TURNOVER_STATUS_CALCULATED,
+    apply_turnover_rate,
+    build_tor_amp_diagnostics,
+    compute_safe_amplitude,
+)
 from avg_overview import calculate_avg_overview_metrics, render_avg_overview_table
 from watchlist_storage import (
     delete_watchlist_symbol,
@@ -1058,7 +1063,7 @@ def get_yahoo_ticker(symbol):
 
 @st.cache_resource(show_spinner=False)
 def get_share_base_provider():
-    """Return the cached standard 3-tier provider chain (AASTOCKS TUR 優先流通股)."""
+    """Return the shared total-issued-share provider chain."""
     return build_default_share_base_provider()
 
 
@@ -1066,9 +1071,7 @@ def get_turnover_share_base(ticker_obj):
     return get_share_base_provider().get_share_base(ticker_obj).share_base
 
 
-def _resolve_share_base_post_m(df: pd.DataFrame, symbol: str,
-                               fallback_avg_tor_pct: float = 0.35,
-                               fallback_window: int = 120):
+def _resolve_share_base_post_m(df: pd.DataFrame, symbol: str):
     approx_note = None
     share_base = None
     try:
@@ -1080,28 +1083,7 @@ def _resolve_share_base_post_m(df: pd.DataFrame, symbol: str,
     if share_base is not None and pd.notna(share_base) and float(share_base) > 0:
         return float(share_base), approx_note
 
-    if df is None or df.empty or "Volume" not in df.columns:
-        return None, "NO_VOLUME"
-
-    try:
-        vol = pd.to_numeric(df["Volume"], errors="coerce")
-        use_n = min(int(fallback_window), len(vol))
-        if use_n < 10:
-            return None, "NO_VOLUME"
-        tail = vol.tail(use_n).replace(0, np.nan).dropna()
-        if len(tail) < 10:
-            return None, "NO_VOLUME"
-        avg_vol = float(tail.mean())
-        if avg_vol <= 0:
-            return None, "NO_VOLUME"
-        denom = max(0.0005, float(fallback_avg_tor_pct) / 100.0)
-        share_base_approx = avg_vol / denom
-        if not np.isfinite(share_base_approx) or share_base_approx <= 0:
-            return None, "NO_VOLUME"
-        approx_note = f"APPROX_{fallback_avg_tor_pct:g}pct_window{fallback_window}"
-        return float(share_base_approx), approx_note
-    except Exception:
-        return None, "NO_VOLUME"
+    return None, "NO_VERIFIED_TOTAL_ISSUED_SHARES"
 
 def send_telegram_msg(token, chat_id, message):
     url = f"https://api.telegram.org/bot{token}/sendMessage"
@@ -2535,8 +2517,12 @@ if not is_mobile:
             pass
         
         with st.expander("✈️ Telegram 設定", expanded=False):
-            def_token = st.secrets["telegram"]["token"] if "telegram" in st.secrets else ""
-            def_chat_id = st.secrets["telegram"]["chat_id"] if "telegram" in st.secrets else ""
+            try:
+                _telegram_secrets = st.secrets.get("telegram", {})
+            except StreamlitSecretNotFoundError:
+                _telegram_secrets = {}
+            def_token = str(_telegram_secrets.get("token", ""))
+            def_chat_id = str(_telegram_secrets.get("chat_id", ""))
             tg_token = st.text_input("Bot Token", value=def_token, type="password")
             tg_chat_id = st.text_input("Chat ID", value=def_chat_id)
             
@@ -3411,10 +3397,10 @@ else:
                 except Exception:
                     pass
             try:
-                _persist_lerr_m(symbol, "yfinance", f"Ticker.history period={period} repair=True")
+                _persist_lerr_m(symbol, "yfinance", f"Ticker.history period={period} repair=False")
                 t = yf.Ticker(symbol)
                 df = t.history(period=period, auto_adjust=False, actions=False,
-                               repair=True, timeout=timeout)
+                               repair=False, timeout=timeout)
             except Exception:
                 _persist_lerr_m(symbol, "yfinance", f"Ticker.history failed → fallback download()")
                 df = yf.download(symbol, period=period, progress=False, auto_adjust=False, timeout=timeout, actions=False)
@@ -4089,6 +4075,15 @@ else:
                         show_df["Amp"] = pd.to_numeric(show_df["Amp"], errors="coerce").round(2)
                     st.markdown("##### 📋 數據列表（最近 40 日）")
                     st.dataframe(show_df, use_container_width=True, hide_index=True, height=240)
+                    with st.expander("🔎 TOR / Amp 計算來源（最新列）", expanded=False):
+                        _ta_diag_m = build_tor_amp_diagnostics(
+                            df.tail(2), ticker=current_code, share_base=share_base,
+                            price_source="versioned_sqlite_cache_or_live_ohlcv",
+                            share_base_method="total_issued",
+                            share_base_source="verified_override_or_yahoo_total_shares",
+                            share_base_confidence="see provider warning/log",
+                        )
+                        st.dataframe(_ta_diag_m.tail(1), use_container_width=True, hide_index=True)
         except Exception as exc_t:
             st.info(f"數據列表暫時無法顯示：{type(exc_t).__name__}: {str(exc_t)[:120]}")
 
