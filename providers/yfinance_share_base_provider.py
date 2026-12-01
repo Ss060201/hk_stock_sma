@@ -47,13 +47,42 @@ class YahooShareBaseProvider(BaseShareProvider):
                 ),
             )
 
+        # Yahoo exposes a separate historical shares endpoint which often
+        # remains available when ``Ticker.info`` is rate-limited or partial.
+        # Use the latest positive observation as a total-issued-share fallback.
+        try:
+            shares_history = ticker_obj.get_shares_full()
+        except Exception:
+            shares_history = None
+        if shares_history is not None:
+            try:
+                clean_history = shares_history.dropna()
+                clean_history = clean_history[clean_history > 0]
+                historical_total = self._normalize_share_base(
+                    clean_history.iloc[-1] if len(clean_history) else None
+                )
+            except Exception:
+                historical_total = None
+            if historical_total is not None:
+                return ShareBaseLookupResult(
+                    ticker=ticker,
+                    share_base=historical_total,
+                    method="shares_full_latest",
+                    source="yfinance_shares_timeseries",
+                    confidence="medium",
+                    warning=(
+                        f"Ticker.info had no total shares for {ticker}; using "
+                        "the latest positive get_shares_full observation."
+                    ),
+                )
+
         return ShareBaseLookupResult(
             ticker=ticker,
             share_base=None,
             method=None,
             warning=(
                 f"No total issued-share field (sharesOutstanding or "
-                f"impliedSharesOutstanding) is available from Yahoo for {ticker}; "
+                f"impliedSharesOutstanding or get_shares_full) is available from Yahoo for {ticker}; "
                 "floatShares was rejected because it is not the TOR denominator."
             ),
             source="yfinance",

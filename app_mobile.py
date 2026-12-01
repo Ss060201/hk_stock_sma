@@ -3785,10 +3785,18 @@ else:
         if turnover_status != TURNOVER_STATUS_CALCULATED and (share_base is None or not (pd.notna(share_base) and float(share_base) > 0)):
             try:
                 approx_base, approx_note = _resolve_share_base_post_m(df, yahoo_ticker)
-                if approx_base is not None and approx_note and approx_note != "NO_VOLUME":
+                if approx_base is not None:
                     df, turnover_status, turnover_reason = apply_turnover_rate(df, approx_base)
                     share_base = approx_base
                     st.session_state[f"tor_approx_m_{current_code}"] = approx_note
+                    if _upsert_ohlcv_m is not None:
+                        try:
+                            _upsert_ohlcv_m(
+                                yahoo_ticker, df, share_base=share_base,
+                                source="share_base_recovered_mobile",
+                            )
+                        except Exception:
+                            pass
             except Exception:
                 pass
         has_turnover = turnover_status == TURNOVER_STATUS_CALCULATED

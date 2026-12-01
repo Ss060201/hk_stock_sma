@@ -203,7 +203,14 @@ def upsert_ohlcv(
                 VALUES(?,?,?,?,?,?,?,?,?)
                 ON CONFLICT(symbol) DO UPDATE SET
                     df_parquet=excluded.df_parquet,
-                    share_base=excluded.share_base,
+                    share_base=COALESCE(
+                        excluded.share_base,
+                        CASE
+                            WHEN ohlcv_cache.calc_version=excluded.calc_version
+                            THEN ohlcv_cache.share_base
+                            ELSE NULL
+                        END
+                    ),
                     last_refresh_ts=excluded.last_refresh_ts,
                     source=excluded.source,
                     rows=excluded.rows,

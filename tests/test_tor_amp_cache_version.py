@@ -17,6 +17,26 @@ from cache_layer import (
 
 
 class TorAmpCacheVersionTests(unittest.TestCase):
+    def test_transient_lookup_failure_keeps_current_version_total_shares(self) -> None:
+        path = str(Path(tempfile.mkdtemp()) / "cache.sqlite")
+        first = pd.DataFrame(
+            {"Close": [10.0, 10.2], "Volume": [1000, 1200]},
+            index=pd.to_datetime(["2026-01-02", "2026-01-05"]),
+        )
+        refreshed = pd.DataFrame(
+            {"Close": [10.2, 10.4], "Volume": [1200, 1500]},
+            index=pd.to_datetime(["2026-01-05", "2026-01-06"]),
+        )
+        upsert_ohlcv("00700.HK", first, 9_600_000_000, db_path=path)
+        upsert_ohlcv("00700.HK", refreshed, None, db_path=path)
+
+        _, share_base, status = get_cached_ohlcv(
+            "00700.HK", db_path=path, bump_stats=False
+        )
+
+        self.assertEqual(status, "HIT")
+        self.assertEqual(share_base, 9_600_000_000)
+
     def test_old_calculation_version_is_a_cache_miss(self) -> None:
         path = str(Path(tempfile.mkdtemp()) / "cache.sqlite")
         df = pd.DataFrame(
