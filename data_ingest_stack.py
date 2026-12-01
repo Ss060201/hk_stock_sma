@@ -13,6 +13,7 @@ import numpy as np
 import pandas as pd
 import requests
 import yfinance as yf
+from ticker_utils import normalize_hk_code, to_yahoo_hk_ticker
 
 
 LOGGER = logging.getLogger("data_ingest_stack")
@@ -156,13 +157,8 @@ def clean_ticker_input(symbol):
 
 
 def get_yahoo_ticker(symbol):
-    s = str(symbol or "").strip()
-    digits_only = "".join(ch for ch in s if ch.isdigit())
-    if digits_only:
-        if len(digits_only) >= 5:
-            return f"{digits_only.zfill(5)}.HK"
-        return f"{digits_only.zfill(4)}.HK"
-    return s if s else symbol
+    normalized = to_yahoo_hk_ticker(symbol)
+    return normalized or symbol
 
 
 # ---------------------------------------------------------------------------
@@ -174,7 +170,8 @@ def _build_ticker_aliases(symbol: str) -> list[str]:
     raw = str(symbol or "").strip()
     if not raw:
         return []
-    digits = re.sub(r"\D", "", raw)
+    canonical_code = normalize_hk_code(raw)
+    digits = canonical_code if canonical_code.isdigit() else re.sub(r"\D", "", raw)
     suffix = ".HK"
     # extract any explicit suffix if present
     for sf in (".HK", ".hk"):
@@ -183,8 +180,9 @@ def _build_ticker_aliases(symbol: str) -> list[str]:
             break
     seen: set[str] = set()
     out: list[str] = []
-    # Primary: keep original as-is first
-    for cand in (raw, raw.upper() if not raw.isupper() else raw, raw.lower() if not raw.islower() else raw):
+    canonical_ticker = to_yahoo_hk_ticker(raw)
+    # Yahoo canonical must precede legacy padded spellings.
+    for cand in (canonical_ticker, raw, raw.upper() if not raw.isupper() else raw, raw.lower() if not raw.islower() else raw):
         if cand and cand not in seen:
             seen.add(cand)
             out.append(cand)
@@ -239,7 +237,7 @@ def _resolve_share_base_post(df: pd.DataFrame, symbol: str):
     approx_note = None
     share_base = None
     try:
-        t_obj = yf.Ticker(symbol)
+        t_obj = yf.Ticker(get_yahoo_ticker(symbol))
         try:
             from providers import build_default_share_base_provider
             provider = build_default_share_base_provider()
