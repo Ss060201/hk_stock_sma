@@ -19,6 +19,22 @@ from cache_layer import (
 
 
 class TorAmpCacheVersionTests(unittest.TestCase):
+    def test_canonical_ticker_can_read_legacy_five_digit_cache_key(self) -> None:
+        path = str(Path(tempfile.mkdtemp()) / "cache.sqlite")
+        frame = pd.DataFrame(
+            {"Close": [1.02, 1.05], "Volume": [1000, 1200]},
+            index=pd.to_datetime(["2026-11-19", "2026-11-20"]),
+        )
+        upsert_ohlcv("00020.HK", frame, 1_000_000_000, db_path=path)
+
+        cached, share_base, status = get_cached_ohlcv(
+            "0020.HK", db_path=path, bump_stats=False
+        )
+
+        self.assertEqual(status, "HIT")
+        self.assertIsNotNone(cached)
+        self.assertEqual(share_base, 1_000_000_000)
+
     def test_connections_and_watchlists_are_isolated_by_database_path(self) -> None:
         source_path = str(Path(tempfile.mkdtemp()) / "source.sqlite")
         artifact_path = str(Path(tempfile.mkdtemp()) / "artifact.sqlite")

@@ -12,6 +12,8 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import pandas as pd
 
+from ticker_utils import normalize_hk_code, to_yahoo_hk_ticker
+
 
 _DEFAULT_DB_PATH = os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "data", "ohlcv_cache.sqlite"
@@ -260,12 +262,28 @@ def get_cached_ohlcv(
     """Returns (df, share_base, status) where status in {'HIT','STALE','MISS'}"""
     ensure_schema(db_path)
     symbol = str(symbol).strip().upper()
+    canonical_symbol = to_yahoo_hk_ticker(symbol) or symbol
+    canonical_code = normalize_hk_code(symbol)
+    legacy_padded_symbol = (
+        f"{canonical_code.zfill(5)}.HK"
+        if canonical_code.isdigit() and int(canonical_code) <= 9999
+        else canonical_symbol
+    )
+    lookup_symbols = []
+    for candidate in (canonical_symbol, symbol, legacy_padded_symbol):
+        if candidate and candidate not in lookup_symbols:
+            lookup_symbols.append(candidate)
     now = _utc_now_ts()
     with get_db(db_path) as conn:
-        row = conn.execute(
-            "SELECT df_parquet,share_base,last_refresh_ts,calc_version FROM ohlcv_cache WHERE symbol=?",
-            (symbol,),
-        ).fetchone()
+        row = None
+        for lookup_symbol in lookup_symbols:
+            row = conn.execute(
+                "SELECT df_parquet,share_base,last_refresh_ts,calc_version "
+                "FROM ohlcv_cache WHERE symbol=?",
+                (lookup_symbol,),
+            ).fetchone()
+            if row is not None:
+                break
         if row is None:
             if bump_stats:
                 _bump_stat(conn, "cache_miss", 1)

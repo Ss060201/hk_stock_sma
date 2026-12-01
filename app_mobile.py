@@ -29,6 +29,7 @@ from turnover_utils import (
     compute_safe_amplitude,
 )
 from avg_overview import calculate_avg_overview_metrics, render_avg_overview_table
+from ticker_utils import to_yahoo_hk_ticker
 from watchlist_storage import (
     delete_watchlist_symbol,
     get_watchlist_from_firestore,
@@ -1070,13 +1071,8 @@ def clean_ticker_input(symbol):
     return str(symbol).strip().replace(" ", "").replace(".HK", "").replace(".hk", "")
 
 def get_yahoo_ticker(symbol):
-    s = str(symbol or "").strip()
-    digits_only = "".join(ch for ch in s if ch.isdigit())
-    if digits_only:
-        if len(digits_only) >= 5:
-            return f"{digits_only.zfill(5)}.HK"
-        return f"{digits_only.zfill(4)}.HK"
-    return s if s else symbol
+    normalized = to_yahoo_hk_ticker(symbol)
+    return normalized or symbol
 
 
 @st.cache_resource(show_spinner=False)
@@ -1093,7 +1089,7 @@ def _resolve_share_base_post_m(df: pd.DataFrame, symbol: str):
     approx_note = None
     share_base = None
     try:
-        t_obj = yf.Ticker(symbol)
+        t_obj = yf.Ticker(get_yahoo_ticker(symbol))
         share_base = get_turnover_share_base(t_obj)
     except Exception:
         share_base = None

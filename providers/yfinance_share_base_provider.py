@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from providers.base_share_provider import BaseShareProvider, ShareBaseLookupResult
+from ticker_utils import normalize_hk_code
 
 
 class YahooShareBaseProvider(BaseShareProvider):
@@ -91,12 +92,7 @@ class YahooShareBaseProvider(BaseShareProvider):
 
     @staticmethod
     def _normalize_ticker(ticker: object) -> str:
-        raw = str(ticker or "").strip().upper().replace(" ", "")
-        if raw.endswith(".HK"):
-            raw = raw[:-3]
-        if raw.isdigit():
-            return f"{int(raw):04d}"
-        return raw
+        return normalize_hk_code(ticker)
 
     @staticmethod
     def _normalize_share_base(value: object) -> int | None:
