@@ -30,8 +30,10 @@ from providers import (
 from turnover_utils import (
     TURNOVER_STATUS_CALCULATED,
     apply_turnover_rate,
+    build_tor_amp_diagnostics,
     compute_safe_amplitude,
 )
+from avg_overview import calculate_avg_overview_metrics, render_avg_overview_table
 from watchlist_storage import (
     delete_watchlist_symbol,
     get_watchlist_from_firestore,
@@ -3448,7 +3450,7 @@ def get_float_provider() -> CSVFloatProvider:
 
 @st.cache_resource(show_spinner=False)
 def get_share_base_provider():
-    """Return the cached standard 3-tier provider chain (AASTOCKS TUR 優先流通股)."""
+    """Return the shared total-issued-share provider chain."""
     return build_default_share_base_provider()
 
 def get_turnover_share_lookup(ticker_obj) -> ShareBaseLookupResult:
@@ -3473,20 +3475,8 @@ def get_turnover_share_base(ticker_obj):
     return get_turnover_share_lookup(ticker_obj).share_base
 
 
-def _resolve_share_base_post(df: pd.DataFrame, symbol: str,
-                             fallback_avg_tor_pct: float = 0.35,
-                             fallback_window: int = 120):
-    """
-    後置補齊 share_base：所有 Route（native/yfinance/stooq/sina）拿到 df 後都應該呼叫。
-    策略：
-      1) 先試 Composite Provider（CSV share_base.csv → YahooShareBaseProvider via Ticker.info）。
-      2) 仍 None → 用 df 最近 N 日 Volume 均值 ÷ (fallback_avg_tor_pct / 100) 反推近似 share_base。
-         例如港股日均約 0.35% 換手率，則 share_base ≈ avg_volume / 0.0035。
-    回傳 (share_base, approx_note)：
-      approx_note = None   → 精確值（Provider 回傳）
-      approx_note = "APPROX_Xpct_windowY" → 近似值，X% 換手率 + Y 日平均成交量反推
-      approx_note = "NO_VOLUME" → 連 Volume 都沒有，TOR 仍不可算
-    """
+def _resolve_share_base_post(df: pd.DataFrame, symbol: str):
+    """Resolve verified/current total shares; never infer shares from volume."""
     approx_note = None
     share_base = None
     try:
@@ -3498,28 +3488,9 @@ def _resolve_share_base_post(df: pd.DataFrame, symbol: str,
     if share_base is not None and pd.notna(share_base) and float(share_base) > 0:
         return float(share_base), approx_note
 
-    if df is None or df.empty or "Volume" not in df.columns:
-        return None, "NO_VOLUME"
-
-    try:
-        vol = pd.to_numeric(df["Volume"], errors="coerce")
-        use_n = min(int(fallback_window), len(vol))
-        if use_n < 10:
-            return None, "NO_VOLUME"
-        tail = vol.tail(use_n).replace(0, np.nan).dropna()
-        if len(tail) < 10:
-            return None, "NO_VOLUME"
-        avg_vol = float(tail.mean())
-        if avg_vol <= 0:
-            return None, "NO_VOLUME"
-        denom = max(0.0005, float(fallback_avg_tor_pct) / 100.0)
-        share_base_approx = avg_vol / denom
-        if not np.isfinite(share_base_approx) or share_base_approx <= 0:
-            return None, "NO_VOLUME"
-        approx_note = f"APPROX_{fallback_avg_tor_pct:g}pct_window{fallback_window}"
-        return float(share_base_approx), approx_note
-    except Exception:
-        return None, "NO_VOLUME"
+    # Never reverse-engineer shares from an assumed turnover rate.  A missing
+    # total-issued denominator must remain visible as missing TOR.
+    return None, "NO_VERIFIED_TOTAL_ISSUED_SHARES"
 
 def clamp_date_to_range(value, min_d: date, max_d: date, fallback: date) -> date:
     try:
@@ -3936,8 +3907,8 @@ def _native_stooq_download(symbol: str, period_years: int = 5, timeout: int = 25
 
 def _try_yfinance_download(symbol, period: str = "5y", timeout: int = 30):
     """
-    備援路線 2：改用 yf.Ticker(symbol).history(repair=True, auto_adjust=False)
-    repair=True 會自動修 Yahoo 偶爾回的壞資料，比 yf.download() 更穩。
+    備援路線 2：改用 yf.Ticker(symbol).history(repair=False, auto_adjust=False)
+    保持 High/Low/Close 同一未復權口徑，不啟用自動價格修補。
     """
     try:
         sess = _YF_SESS_MGR.get_session()
@@ -3955,10 +3926,10 @@ def _try_yfinance_download(symbol, period: str = "5y", timeout: int = 30):
             except Exception:
                 pass
         try:
-            _persist_last_error(symbol, "yfinance", f"Ticker.history period={period} repair=True")
+            _persist_last_error(symbol, "yfinance", f"Ticker.history period={period} repair=False")
             t = yf.Ticker(symbol)
             df = t.history(period=period, auto_adjust=False, actions=False,
-                           repair=True, timeout=timeout)
+                           repair=False, timeout=timeout)
         except Exception:
             _persist_last_error(symbol, "yfinance", f"Ticker.history failed → fallback download()")
             df = yf.download(symbol, period=period, progress=False, auto_adjust=False, timeout=timeout, actions=False)
@@ -4397,6 +4368,8 @@ def _compute_home_snapshot_for_stock(ticker: str, df: pd.DataFrame, share_base) 
                 tor = float("nan")
             tor_values[f"TOR {p}"] = float(tor) if pd.notna(tor) else float("nan")
 
+    avg_overview = calculate_avg_overview_metrics(work_df, ticker)
+
     dev_history = []
     history_start = max(0, len(work_df) - 6)
     for row_pos in range(history_start, len(work_df)):
@@ -4426,6 +4399,7 @@ def _compute_home_snapshot_for_stock(ticker: str, df: pd.DataFrame, share_base) 
         dev_history.append(row_values)
 
     return {
+        "avg_overview": avg_overview,
         "summary": {
             "Code": ticker,
             "CPRD": prev_close,
@@ -4458,11 +4432,12 @@ def _compute_home_snapshot_for_stock(ticker: str, df: pd.DataFrame, share_base) 
 @st.cache_data(ttl=3600, show_spinner=False)
 def get_home_watchlist_snapshot(watchlist_codes: List[str], ref_date: str) -> Dict[str, Any]:
     summaries: List[Dict[str, Any]] = []
+    avg_overview_rows: List[Dict[str, Any]] = []
     details: Dict[str, Dict[str, Any]] = {}
     diagnostic: Dict[str, str] = {}
 
     if not watchlist_codes:
-        return {"summaries": summaries, "details": details, "diagnostic": diagnostic}
+        return {"summaries": summaries, "avg_overview": avg_overview_rows, "details": details, "diagnostic": diagnostic}
 
     prefetched_status: Dict[str, str] = {}
     try:
@@ -4516,13 +4491,14 @@ def get_home_watchlist_snapshot(watchlist_codes: List[str], ref_date: str) -> Di
                 time.sleep(random.uniform(0.3, 0.7))
             continue
         summaries.append(snapshot["summary"])
+        avg_overview_rows.append(snapshot["avg_overview"])
         details[ticker] = snapshot["detail"]
         # Success: if fetched from live download, small randomized delay to avoid hammering Yahoo.
         # If read from SQLite cache, skip delay entirely to keep home page instant.
         if not is_cached:
             time.sleep(random.uniform(0.35, 0.95))
 
-    return {"summaries": summaries, "details": details, "diagnostic": diagnostic}
+    return {"summaries": summaries, "avg_overview": avg_overview_rows, "details": details, "diagnostic": diagnostic}
 
 def set_current_page(page: str, code: Optional[str] = None):
     # ☢️ L6256 KeyError 紅屏修復 #2：set_current_page 可能在 Nav 點擊時被呼叫（L6250），當時 session_state 可能不完整
@@ -6256,30 +6232,15 @@ def render_home_snapshot_detail_page(ticker: str):
             f"TOR unavailable for {ticker}: {selected_detail.get('tor_reason') or 'No valid share base or volume.'}"
         )
     else:
-        approx_note = selected_detail.get("tor_approx_note")
-        if approx_note and approx_note != "NO_VOLUME" and str(approx_note).startswith("APPROX_"):
-            try:
-                parts = str(approx_note).split("_")
-                pct_part = parts[1] if len(parts) > 1 else "0.35pct"
-                win_part = parts[2] if len(parts) > 2 else "window120"
-                pct_disp = pct_part.replace("pct", "%")
-                win_disp = win_part.replace("window", "")
-                st.caption(
-                    f"TOR ≈ 近似值（以近 {win_disp} 日平均成交量 ÷ 平均換手率 {pct_disp} 反推流通股本；"
-                    f"若需精確值，請在 metadata/share_base.csv 手動填入 {ticker} 之 issued_shares）"
-                )
-            except Exception:
-                st.caption("TOR ≈ 近似值（依 Volume / 平均換手率推算；精確值請寫入 metadata/share_base.csv）")
-        else:
-            sb = selected_detail.get("share_base")
-            try:
-                if sb is not None and pd.notna(sb) and float(sb) > 0:
-                    disp = f"{float(sb):,.0f}"
-                else:
-                    disp = "N/A"
-            except Exception:
+        sb = selected_detail.get("share_base")
+        try:
+            if sb is not None and pd.notna(sb) and float(sb) > 0:
+                disp = f"{float(sb):,.0f}"
+            else:
                 disp = "N/A"
-            st.caption(f"TOR 精確值（share base: {disp}）")
+        except Exception:
+            disp = "N/A"
+        st.caption(f"TOR = Volume ÷ TotalIssuedShares（實際分母: {disp} 股）")
 
 def queue_scroll_to_anchor(anchor_id: str):
     st.session_state.pending_scroll_target = anchor_id
@@ -7046,6 +7007,7 @@ elif current_page == "home":
     else:
         snapshot = get_home_watchlist_snapshot(watchlist_list, str(st.session_state.ref_date))
         summary_rows = snapshot.get("summaries", [])
+        avg_overview_rows = snapshot.get("avg_overview", [])
         diagnostic = snapshot.get("diagnostic", {}) or {}
 
         c_btn_1, c_btn_2, c_btn_3 = st.columns([1, 1, 1.2])
@@ -7081,6 +7043,11 @@ elif current_page == "home":
             with st.expander(f"⚠️ {len(diagnostic)} 支股票暫無數據", expanded=False):
                 for tk, msg in sorted(diagnostic.items()):
                     st.caption(f"- `{tk}`：{msg}")
+
+        render_avg_overview_table(st, avg_overview_rows, key="avg_overview_desktop")
+        if avg_overview_rows:
+            st.caption("Ttor / Tamp 使用前 14 個交易日（t-14…t-1）的總和，不包含基準日。")
+            st.divider()
 
         if not summary_rows:
             st.warning("目前沒有足夠數據可生成收藏股列表。請稍後再試，或檢查收藏清單中的股票代號是否正確。")
@@ -7879,6 +7846,15 @@ elif current_page == "stock":
                     if "Amp" in display_df.columns:
                         display_df["Amp"] = pd.to_numeric(display_df["Amp"], errors="coerce").round(2)
                     st.dataframe(display_df, use_container_width=True, hide_index=True)
+                    with st.expander("🔎 TOR / Amp 計算來源（最新列）", expanded=False):
+                        _ta_diag = build_tor_amp_diagnostics(
+                            df.tail(2), ticker=current_code, share_base=share_base,
+                            price_source="versioned_sqlite_cache_or_live_ohlcv",
+                            share_base_method="total_issued",
+                            share_base_source="verified_override_or_yahoo_total_shares",
+                            share_base_confidence="see provider warning/log",
+                        )
+                        st.dataframe(_ta_diag.tail(1), use_container_width=True, hide_index=True)
                 else:
                     st.info("無可顯示欄位。")
             with tab_backtest:

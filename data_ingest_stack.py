@@ -234,9 +234,8 @@ def _build_ticker_aliases(symbol: str) -> list[str]:
 # ---------------------------------------------------------------------------
 # Share-base post resolver (mirror app.py _resolve_share_base_post)
 # ---------------------------------------------------------------------------
-def _resolve_share_base_post(df: pd.DataFrame, symbol: str,
-                             fallback_avg_tor_pct: float = 0.35,
-                             fallback_window: int = 120):
+def _resolve_share_base_post(df: pd.DataFrame, symbol: str):
+    """Resolve a real total-issued share base; never infer it from volume."""
     approx_note = None
     share_base = None
     try:
@@ -271,28 +270,7 @@ def _resolve_share_base_post(df: pd.DataFrame, symbol: str,
     if share_base is not None and pd.notna(share_base) and float(share_base) > 0:
         return float(share_base), approx_note
 
-    if df is None or df.empty or "Volume" not in df.columns:
-        return None, "NO_VOLUME"
-
-    try:
-        vol = pd.to_numeric(df["Volume"], errors="coerce")
-        use_n = min(int(fallback_window), len(vol))
-        if use_n < 10:
-            return None, "NO_VOLUME"
-        tail = vol.tail(use_n).replace(0, np.nan).dropna()
-        if len(tail) < 10:
-            return None, "NO_VOLUME"
-        avg_vol = float(tail.mean())
-        if avg_vol <= 0:
-            return None, "NO_VOLUME"
-        denom = max(0.0005, float(fallback_avg_tor_pct) / 100.0)
-        share_base_approx = avg_vol / denom
-        if not np.isfinite(share_base_approx) or share_base_approx <= 0:
-            return None, "NO_VOLUME"
-        approx_note = f"APPROX_{fallback_avg_tor_pct:g}pct_window{fallback_window}"
-        return float(share_base_approx), approx_note
-    except Exception:
-        return None, "NO_VOLUME"
+    return None, "NO_VERIFIED_TOTAL_ISSUED_SHARES"
 
 
 # ---------------------------------------------------------------------------
@@ -514,10 +492,10 @@ def _try_yfinance_download(symbol, period: str = "5y", timeout: int = 30):
             except Exception:
                 pass
         try:
-            _persist_last_error(symbol, "yfinance", f"Ticker.history period={period} repair=True")
+            _persist_last_error(symbol, "yfinance", f"Ticker.history period={period} repair=False")
             t = yf.Ticker(symbol)
             df = t.history(period=period, auto_adjust=False, actions=False,
-                           repair=True, timeout=timeout)
+                           repair=False, timeout=timeout)
         except Exception:
             _persist_last_error(symbol, "yfinance", f"Ticker.history failed -> fallback download()")
             df = yf.download(symbol, period=period, progress=False, auto_adjust=False, timeout=timeout, actions=False)
@@ -872,20 +850,6 @@ def _finalize_df_and_return(df: pd.DataFrame, sym_used: str, orig_symbol: str,
         share_base, _sb_note = _resolve_share_base_post(df, sym_used)
     except Exception:
         share_base = None
-    # Belt-and-suspenders: if share_base still 0/None/NaN, re-derive from df Volume
-    if share_base is None or not (pd.notna(share_base) and float(share_base) > 0):
-        try:
-            if df is not None and "Volume" in df.columns and len(df) >= 10:
-                vol = pd.to_numeric(df["Volume"], errors="coerce")
-                tail = vol.tail(120).replace(0, np.nan).dropna()
-                if len(tail) >= 10:
-                    avg_v = float(tail.mean())
-                    if avg_v > 0:
-                        approx_sb = avg_v / 0.0035  # 120d avg volume / 35 bps turnover
-                        if np.isfinite(approx_sb) and approx_sb > 0:
-                            share_base = float(approx_sb)
-        except Exception:
-            pass
     _YF_SESS_MGR.record_success(orig_symbol)
     _NATIVE_DOWNLOAD_STATS[f"{route_key}_success"] = _NATIVE_DOWNLOAD_STATS.get(f"{route_key}_success", 0) + 1
     _persist_last_error(orig_symbol, route_key, f"OK rows={len(df)} sym_used={sym_used}")

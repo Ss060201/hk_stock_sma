@@ -15,11 +15,8 @@ from providers.yfinance_share_base_provider import YahooShareBaseProvider
 class FloatProviderAsShareProvider(BaseShareProvider):
     """Adapter that exposes a ``BaseFloatProvider`` as a ``BaseShareProvider``.
 
-    CSVFloatProvider is the primary, human-verified source of truth for HK
-    float shares (because AASTOCKS "換手率" uses tradable float as its
-    denominator, not total shares outstanding). This adapter lets us plug
-    CSVFloatProvider at the HEAD of the CompositeShareBaseProvider chain
-    without duplicating the lookup contract.
+    Legacy adapter retained for compatibility. It is not part of the default
+    TOR chain because float shares are not total issued shares.
     """
 
     def __init__(self, float_provider: BaseFloatProvider) -> None:
@@ -78,19 +75,16 @@ class CompositeShareBaseProvider(BaseShareProvider):
 def build_default_share_base_provider(
     metadata_dir: str | Path | None = None,
 ) -> CompositeShareBaseProvider:
-    """Construct the standard 3-tier provider chain used across all surfaces.
+    """Construct the total-issued-share provider chain used by every surface.
 
-    Priority (AASTOCKS TUR = Volume / 流通股本 float_shares):
-      1) CSVFloatProvider  (float.csv, user-maintained overrides)
-      2) CSVShareBaseProvider (share_base.csv, legacy overrides)
-      3) YahooShareBaseProvider (Ticker.info floatShares > sharesOutstanding > implied)
+    Priority: verified issued-share CSV, then Yahoo total-share fields.
+    ``float.csv`` is intentionally excluded.
     """
     if metadata_dir is None:
         metadata_dir = Path(__file__).resolve().parents[1] / "metadata"
     metadata_path = Path(metadata_dir)
     return CompositeShareBaseProvider(
         [
-            FloatProviderAsShareProvider(CSVFloatProvider(metadata_path / "float.csv")),
             CSVShareBaseProvider(metadata_path / "share_base.csv"),
             YahooShareBaseProvider(),
         ]

@@ -10,14 +10,9 @@ from providers.base_share_provider import BaseShareProvider, ShareBaseLookupResu
 class YahooShareBaseProvider(BaseShareProvider):
     """Resolve turnover share base from Yahoo Finance.
 
-    AASTOCKS-style turnover rate uses tradable float (流通股) as the
-    denominator because that's what drives liquidity and hence matches the
-    "換手" shown on HK quote platforms.
-
-    Resolution priority (to keep TOR numerically aligned with AASTOCKS):
-      1. floatShares (流通股本)  <-- primary, matches industry/HK practice
-      2. sharesOutstanding (總股本)  <-- fallback when float is unavailable
-      3. impliedSharesOutstanding (rare)
+    AASTOCKS-compatible TOR uses total issued/outstanding shares.  Yahoo's
+    ``floatShares`` is deliberately not accepted as a fallback because it can
+    inflate TOR materially (02723 is a known regression case).
     """
 
     def get_share_base(self, ticker_obj: Any) -> ShareBaseLookupResult:
@@ -28,16 +23,6 @@ class YahooShareBaseProvider(BaseShareProvider):
         except Exception:
             info = {}
 
-        float_shares = self._normalize_share_base(info.get("floatShares"))
-        if float_shares is not None:
-            return ShareBaseLookupResult(
-                ticker=ticker,
-                share_base=float_shares,
-                method="float_shares",
-                source="yfinance",
-                confidence="high",
-            )
-
         shares_out = self._normalize_share_base(info.get("sharesOutstanding"))
         if shares_out is not None:
             return ShareBaseLookupResult(
@@ -46,10 +31,6 @@ class YahooShareBaseProvider(BaseShareProvider):
                 method="shares_outstanding",
                 source="yfinance",
                 confidence="medium",
-                warning=(
-                    f"No floatShares available for ticker {ticker}; falling "
-                    f"back to sharesOutstanding (TOR may be lower than AASTOCKS)."
-                ),
             )
 
         implied = self._normalize_share_base(info.get("impliedSharesOutstanding"))
@@ -61,8 +42,8 @@ class YahooShareBaseProvider(BaseShareProvider):
                 source="yfinance",
                 confidence="low",
                 warning=(
-                    f"Neither floatShares nor sharesOutstanding available "
-                    f"for ticker {ticker}; using impliedSharesOutstanding."
+                    f"No sharesOutstanding available for {ticker}; using "
+                    "impliedSharesOutstanding as a lower-confidence total-share proxy."
                 ),
             )
 
@@ -71,8 +52,9 @@ class YahooShareBaseProvider(BaseShareProvider):
             share_base=None,
             method=None,
             warning=(
-                f"No floatShares, sharesOutstanding or impliedSharesOutstanding "
-                f"available from Yahoo Finance for ticker {ticker}."
+                f"No total issued-share field (sharesOutstanding or "
+                f"impliedSharesOutstanding) is available from Yahoo for {ticker}; "
+                "floatShares was rejected because it is not the TOR denominator."
             ),
             source="yfinance",
             confidence="low",
