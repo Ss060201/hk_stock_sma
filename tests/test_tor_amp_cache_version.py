@@ -12,11 +12,43 @@ from cache_layer import (
     CACHE_CALCULATION_VERSION,
     get_cached_ohlcv,
     get_db,
+    list_watchlist_symbols,
     upsert_ohlcv,
+    upsert_watchlist_symbol,
 )
 
 
 class TorAmpCacheVersionTests(unittest.TestCase):
+    def test_connections_and_watchlists_are_isolated_by_database_path(self) -> None:
+        source_path = str(Path(tempfile.mkdtemp()) / "source.sqlite")
+        artifact_path = str(Path(tempfile.mkdtemp()) / "artifact.sqlite")
+        upsert_watchlist_symbol(
+            "00700.HK", params={"sma1": 20}, source="user", db_path=source_path
+        )
+        upsert_watchlist_symbol(
+            "00005.HK", params={"sma1": 10}, source="artifact", db_path=artifact_path
+        )
+
+        source_rows = list_watchlist_symbols(
+            db_path=source_path, include_params=True
+        )
+        artifact_rows = list_watchlist_symbols(
+            db_path=artifact_path, include_params=True
+        )
+
+        self.assertEqual([row["symbol"] for row in source_rows], ["00700.HK"])
+        self.assertEqual([row["symbol"] for row in artifact_rows], ["00005.HK"])
+
+        for row in source_rows:
+            upsert_watchlist_symbol(
+                row["symbol"], params=row["params"], source=row["source"],
+                db_path=artifact_path,
+            )
+        merged = list_watchlist_symbols(db_path=artifact_path, include_params=True)
+        self.assertEqual(
+            {row["symbol"] for row in merged}, {"00005.HK", "00700.HK"}
+        )
+
     def test_transient_lookup_failure_keeps_current_version_total_shares(self) -> None:
         path = str(Path(tempfile.mkdtemp()) / "cache.sqlite")
         first = pd.DataFrame(
