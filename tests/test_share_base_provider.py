@@ -7,6 +7,8 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
+import pandas as pd
+
 from providers import CSVShareBaseProvider, CompositeShareBaseProvider, YahooShareBaseProvider
 from validation.share_base_validation import (
     build_threshold_flags,
@@ -71,6 +73,25 @@ class ShareBaseProviderTests(unittest.TestCase):
         self.assertIsNone(result.share_base)
         self.assertIsNone(result.method)
         self.assertIn("floatShares was rejected", result.warning or "")
+
+    def test_yahoo_shares_full_restores_tor_when_info_is_partial(self) -> None:
+        class SharesHistoryTicker:
+            ticker = "0700.HK"
+            info = {"floatShares": 8_000_000_000}
+
+            @staticmethod
+            def get_shares_full():
+                return pd.Series(
+                    [9_500_000_000, 9_600_000_000],
+                    index=pd.to_datetime(["2026-10-01", "2026-11-30"]),
+                )
+
+        result = YahooShareBaseProvider().get_share_base(SharesHistoryTicker())
+
+        self.assertEqual(result.share_base, 9_600_000_000)
+        self.assertEqual(result.method, "shares_full_latest")
+        self.assertEqual(result.source, "yfinance_shares_timeseries")
+        self.assertNotEqual(result.share_base, 8_000_000_000)
 
     def test_yahoo_missing_three_share_fields_returns_explicit_warning(self) -> None:
         ticker_obj = SimpleNamespace(ticker="9678.HK", info={})

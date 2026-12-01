@@ -4352,10 +4352,18 @@ def _compute_home_snapshot_for_stock(ticker: str, df: pd.DataFrame, share_base) 
     if turnover_status != TURNOVER_STATUS_CALCULATED and (share_base is None or not (pd.notna(share_base) and float(share_base) > 0)):
         try:
             approx_base, approx_note = _resolve_share_base_post(work_df, get_yahoo_ticker(ticker))
-            if approx_base is not None and approx_note and approx_note != "NO_VOLUME":
+            if approx_base is not None:
                 work_df, turnover_status, turnover_reason = apply_turnover_rate(work_df, approx_base)
                 share_base = approx_base
                 tor_approx_note = approx_note
+                if _upsert_ohlcv is not None:
+                    try:
+                        _upsert_ohlcv(
+                            get_yahoo_ticker(ticker), work_df,
+                            share_base=share_base, source="share_base_recovered",
+                        )
+                    except Exception:
+                        pass
         except Exception:
             pass
     if turnover_status == TURNOVER_STATUS_CALCULATED and "Turnover_Rate" in work_df.columns:
@@ -7530,10 +7538,18 @@ elif current_page == "stock":
         if turnover_status != TURNOVER_STATUS_CALCULATED and (share_base is None or not (pd.notna(share_base) and float(share_base) > 0)):
             try:
                 approx_base, approx_note = _resolve_share_base_post(df, yahoo_ticker)
-                if approx_base is not None and approx_note and approx_note != "NO_VOLUME":
+                if approx_base is not None:
                     df, turnover_status, turnover_reason = apply_turnover_rate(df, approx_base)
                     share_base = approx_base
                     st.session_state[f"tor_approx_{current_code}"] = approx_note
+                    if _upsert_ohlcv is not None:
+                        try:
+                            _upsert_ohlcv(
+                                yahoo_ticker, df, share_base=share_base,
+                                source="share_base_recovered",
+                            )
+                        except Exception:
+                            pass
             except Exception:
                 pass
         has_turnover = turnover_status == TURNOVER_STATUS_CALCULATED
