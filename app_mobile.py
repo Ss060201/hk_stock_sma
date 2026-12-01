@@ -286,6 +286,24 @@ def _a1_fetch_latest_artifact_impl_m(gh_token: str) -> Tuple[bool, str, int, str
         if not final_db_path:
             return False, "", valid_n, "get_cache_db_path not available"
         try:
+            if (
+                os.path.exists(final_db_path)
+                and _list_watchlist_symbols_m is not None
+                and _upsert_watchlist_symbol_m is not None
+            ):
+                watchlist_rows_m = _list_watchlist_symbols_m(
+                    db_path=final_db_path, limit=5000, include_params=True
+                ) or []
+                for watch_row_m in watchlist_rows_m:
+                    _upsert_watchlist_symbol_m(
+                        watch_row_m.get("symbol"),
+                        params=watch_row_m.get("params") or {},
+                        source=watch_row_m.get("source") or "artifact_preserve",
+                        db_path=tmp_db_path,
+                    )
+        except Exception:
+            pass
+        try:
             os.makedirs(os.path.dirname(final_db_path), exist_ok=True)
         except Exception:
             pass

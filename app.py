@@ -289,6 +289,28 @@ def _a1_fetch_latest_artifact_impl(gh_token: str) -> Tuple[bool, str, int, str]:
         final_db_path = _get_cache_db_path() if _get_cache_db_path is not None else None
         if not final_db_path:
             return False, "", valid_n, "get_cache_db_path not available"
+        # Preserve the local watchlist before replacing the market-data DB.
+        try:
+            if (
+                os.path.exists(final_db_path)
+                and _list_watchlist_symbols is not None
+                and _upsert_watchlist_symbol is not None
+            ):
+                watchlist_rows = _list_watchlist_symbols(
+                    db_path=final_db_path, limit=5000, include_params=True
+                ) or []
+                for watch_row in watchlist_rows:
+                    _upsert_watchlist_symbol(
+                        watch_row.get("symbol"),
+                        params=watch_row.get("params") or {},
+                        source=watch_row.get("source") or "artifact_preserve",
+                        db_path=tmp_db_path,
+                    )
+        except Exception as watch_preserve_exc:
+            log.warning(
+                "Unable to preserve local watchlist during artifact sync: %s",
+                watch_preserve_exc,
+            )
         try:
             os.makedirs(os.path.dirname(final_db_path), exist_ok=True)
         except Exception:

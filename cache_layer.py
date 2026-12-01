@@ -64,7 +64,7 @@ CREATE TABLE IF NOT EXISTS watchlist (
 
 
 _LOCK = threading.RLock()
-_CONN_CACHE: Dict[int, sqlite3.Connection] = {}
+_CONN_CACHE: Dict[Tuple[int, str], sqlite3.Connection] = {}
 
 
 def _utc_now_ts() -> int:
@@ -83,15 +83,16 @@ def get_cache_db_path(override: Optional[str] = None) -> str:
 def get_db(db_path: Optional[str] = None):
     path = get_cache_db_path(db_path)
     tid = threading.get_ident()
+    cache_key = (tid, os.path.abspath(path))
     with _LOCK:
-        conn = _CONN_CACHE.get(tid)
+        conn = _CONN_CACHE.get(cache_key)
         if conn is None:
             conn = sqlite3.connect(path, timeout=30.0, check_same_thread=False, isolation_level=None)
             conn.row_factory = sqlite3.Row
             conn.execute("PRAGMA journal_mode=WAL")
             conn.execute("PRAGMA synchronous=NORMAL")
             conn.execute("PRAGMA foreign_keys=ON")
-            _CONN_CACHE[tid] = conn
+            _CONN_CACHE[cache_key] = conn
     try:
         yield conn
     except Exception:
