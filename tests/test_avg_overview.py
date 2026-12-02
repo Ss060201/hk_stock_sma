@@ -4,6 +4,8 @@ import numpy as np
 import pandas as pd
 
 from avg_overview import (
+    TTOR_HISTORY_COLUMNS,
+    add_ttor_history_columns,
     build_avg_overview_frame,
     calculate_avg_overview_metrics,
     render_avg_overview_table,
@@ -154,6 +156,30 @@ class AvgOverviewTests(unittest.TestCase):
             sort_and_filter_avg_overview_frame(frame, "Dpnc (%)", descending=True)["Code"].tolist(),
             ["B", "C", "A"],
         )
+        self.assertEqual(
+            sort_and_filter_avg_overview_frame(frame, "Ttor", descending=True)["Code"].tolist(),
+            ["A", "C", "B"],
+        )
+
+    def test_diagnostic_table_adds_seven_consecutive_ttor_columns(self):
+        frame = make_frame(23)
+        output = add_ttor_history_columns(frame)
+        self.assertEqual(TTOR_HISTORY_COLUMNS, ["Ttor", "Ttor-1", "Ttor-2", "Ttor-3", "Ttor-4", "Ttor-5", "Ttor-6"])
+        self.assertTrue(all(column in output.columns for column in TTOR_HISTORY_COLUMNS))
+
+        expected = 14.0 * 23.0 / sum(range(9, 23)) * 100.0
+        expected_previous = 14.0 * 22.0 / sum(range(8, 22)) * 100.0
+        self.assertAlmostEqual(output.iloc[-1]["Ttor"], expected)
+        self.assertAlmostEqual(output.iloc[-1]["Ttor-1"], expected_previous)
+        self.assertTrue(np.isnan(output.iloc[14]["Ttor-1"]))
+
+    def test_ttor_history_columns_do_not_use_future_turnover(self):
+        frame = make_frame(23)
+        before = add_ttor_history_columns(frame)
+        frame.loc[frame.index[-1], "Turnover_Rate"] = 999999.0
+        after = add_ttor_history_columns(frame)
+        for column in TTOR_HISTORY_COLUMNS[1:]:
+            self.assertAlmostEqual(before.iloc[-1][column], after.iloc[-1][column])
 
     def test_three_day_alert_requires_three_consecutive_ratio_hits(self):
         frame = make_frame(17)

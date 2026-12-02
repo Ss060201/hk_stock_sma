@@ -14,6 +14,8 @@ SHORT_OUTPUTS = 3
 LONG_WINDOW = 5
 LONG_OUTPUTS = 5
 HISTORY_SUM_DAYS = 14
+TTOR_DISPLAY_DAYS = 7
+TTOR_HISTORY_COLUMNS = ["Ttor"] + [f"Ttor-{offset}" for offset in range(1, TTOR_DISPLAY_DAYS)]
 
 OVERVIEW_COLUMNS = [
     "Code",
@@ -61,6 +63,7 @@ SORT_MODES = [
     "Davgs1",
     "Davgs2",
     "Davgs3",
+    "Ttor",
     "Ttor 連續3天 > 250%",
     "Ttor 連續3天 < 40%",
     "Tamp 連續3天 < 40%",
@@ -146,6 +149,27 @@ def _ratio_series(series: pd.Series) -> pd.Series:
     history_count = numeric.shift(1).rolling(HISTORY_SUM_DAYS, min_periods=HISTORY_SUM_DAYS).count()
     ratio = HISTORY_SUM_DAYS * numeric / history_sum.replace(0, np.nan) * 100.0
     return ratio.where(history_count == HISTORY_SUM_DAYS)
+
+
+def add_ttor_history_columns(
+    frame: pd.DataFrame,
+    turnover_column: str = "Turnover_Rate",
+    days: int = TTOR_DISPLAY_DAYS,
+) -> pd.DataFrame:
+    """Append Ttor(t)..Ttor(t-6) without changing the source row order.
+
+    Each Ttor observation uses that observation's preceding 14 trading rows
+    (t-14..t-1).  The shifted display columns therefore expose seven
+    consecutive, independently calculated Ttor values without future data.
+    """
+    result = frame.copy() if isinstance(frame, pd.DataFrame) else pd.DataFrame()
+    display_days = max(1, int(days))
+    turnover = _as_numeric(result, turnover_column)
+    ttor = _ratio_series(turnover)
+    for offset in range(display_days):
+        column = "Ttor" if offset == 0 else f"Ttor-{offset}"
+        result[column] = ttor.shift(offset)
+    return result
 
 
 def _last_three_all(series: pd.Series, predicate: Any) -> bool:
@@ -270,6 +294,7 @@ def sort_and_filter_avg_overview_frame(
         "Davgs1": "Davgs1",
         "Davgs2": "Davgs2",
         "Davgs3": "Davgs3",
+        "Ttor": "Ttor",
     }
     column = metric_columns.get(mode)
     if column is None:

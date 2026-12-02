@@ -28,7 +28,12 @@ from turnover_utils import (
     build_tor_amp_diagnostics,
     compute_safe_amplitude,
 )
-from avg_overview import calculate_avg_overview_metrics, render_avg_overview_table
+from avg_overview import (
+    TTOR_HISTORY_COLUMNS,
+    add_ttor_history_columns,
+    calculate_avg_overview_metrics,
+    render_avg_overview_table,
+)
 from ticker_utils import to_yahoo_hk_ticker
 from watchlist_storage import (
     delete_watchlist_symbol,
@@ -4064,7 +4069,7 @@ else:
 
         # ---- L4 第 3 塊：最近 40 日數據列表（2026-09-02 格式校準：YYMMDD；Close→CP；TUR3；Amp2）
         try:
-            tail_df = df.tail(40).copy().reset_index()
+            tail_df = add_ttor_history_columns(df).tail(40).reset_index()
             if len(tail_df) > 0:
                 date_col = tail_df.columns[0]
                 tail_df["Date"] = pd.to_datetime(tail_df[date_col]).dt.strftime("%y%m%d")
@@ -4088,6 +4093,7 @@ else:
                         tail_df["AMP"] = amp_col
                         cols.append("AMP")
                         rename_map["AMP"] = "Amp"
+                cols.extend([column for column in TTOR_HISTORY_COLUMNS if column in tail_df.columns])
                 show_cols_t = [c for c in cols if c in tail_df.columns]
                 if show_cols_t:
                     show_df = tail_df[show_cols_t].rename(columns=rename_map)
@@ -4095,6 +4101,11 @@ else:
                         show_df["TUR"] = pd.to_numeric(show_df["TUR"], errors="coerce").round(3)
                     if "Amp" in show_df.columns:
                         show_df["Amp"] = pd.to_numeric(show_df["Amp"], errors="coerce").round(2)
+                    for _ttor_col_m in TTOR_HISTORY_COLUMNS:
+                        if _ttor_col_m in show_df.columns:
+                            show_df[_ttor_col_m] = pd.to_numeric(
+                                show_df[_ttor_col_m], errors="coerce"
+                            ).round(2)
                     st.markdown("##### 📋 數據列表（最近 40 日）")
                     st.dataframe(show_df, use_container_width=True, hide_index=True, height=240)
                     with st.expander("🔎 TOR / Amp 計算來源（最新列）", expanded=False):
