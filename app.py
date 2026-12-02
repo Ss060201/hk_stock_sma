@@ -33,7 +33,12 @@ from turnover_utils import (
     build_tor_amp_diagnostics,
     compute_safe_amplitude,
 )
-from avg_overview import calculate_avg_overview_metrics, render_avg_overview_table
+from avg_overview import (
+    TTOR_HISTORY_COLUMNS,
+    add_ttor_history_columns,
+    calculate_avg_overview_metrics,
+    render_avg_overview_table,
+)
 from ticker_utils import to_yahoo_hk_ticker
 from watchlist_storage import (
     delete_watchlist_symbol,
@@ -7861,7 +7866,7 @@ elif current_page == "stock":
                 st.write("")
 
                 # ---- L4 第 3 塊：原始數據列表（最近 60 日；2026-09-02 格式校準：YYMMDD；Close→CP；TUR3小數；Amp→Amp 2小數）
-                display_df = df.copy().tail(60).reset_index()
+                display_df = add_ttor_history_columns(df).tail(60).reset_index()
                 date_col = display_df.columns[0]
                 display_df["Date"] = pd.to_datetime(display_df[date_col]).dt.strftime("%y%m%d")
                 if date_col != "Date":
@@ -7872,13 +7877,22 @@ elif current_page == "stock":
                     "Turnover_Rate": "TUR",
                     "AMP": "Amp",
                 }
-                show_cols = [c for c in ["Date", "Close", "Turnover_Rate", "AMP"] if c in display_df.columns]
+                show_cols = [
+                    c
+                    for c in ["Date", "Close", "Turnover_Rate", "AMP", *TTOR_HISTORY_COLUMNS]
+                    if c in display_df.columns
+                ]
                 if show_cols:
                     display_df = display_df[show_cols].rename(columns=rename_map)
                     if "TUR" in display_df.columns:
                         display_df["TUR"] = pd.to_numeric(display_df["TUR"], errors="coerce").round(3)
                     if "Amp" in display_df.columns:
                         display_df["Amp"] = pd.to_numeric(display_df["Amp"], errors="coerce").round(2)
+                    for _ttor_col in TTOR_HISTORY_COLUMNS:
+                        if _ttor_col in display_df.columns:
+                            display_df[_ttor_col] = pd.to_numeric(
+                                display_df[_ttor_col], errors="coerce"
+                            ).round(2)
                     st.dataframe(display_df, use_container_width=True, hide_index=True)
                     with st.expander("🔎 TOR / Amp 計算來源（最新列）", expanded=False):
                         _ta_diag = build_tor_amp_diagnostics(
