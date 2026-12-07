@@ -40,6 +40,13 @@ from avg_overview import (
     render_avg_overview_table,
 )
 from ticker_utils import to_yahoo_hk_ticker
+from trend_utils import (
+    DOWNTREND_FACTORS,
+    UPTREND_FACTORS,
+    calculate_d17_series,
+    is_d17_triggered,
+    latest_d17_value,
+)
 from watchlist_storage import (
     delete_watchlist_symbol,
     get_watchlist_from_firestore,
@@ -4285,6 +4292,7 @@ def _compute_home_snapshot_for_stock(ticker: str, df: pd.DataFrame, share_base) 
     current_close = float(raw_current_close) if pd.notna(raw_current_close) and float(raw_current_close) != 0 else float("nan")
     raw_prev_close = close.shift(1).iloc[-1]
     prev_close = float(raw_prev_close) if pd.notna(raw_prev_close) and float(raw_prev_close) != 0 else float("nan")
+    d17_value = latest_d17_value(close)
 
     def pct_change(current_value, base_value):
         try:
@@ -4436,6 +4444,7 @@ def _compute_home_snapshot_for_stock(ticker: str, df: pd.DataFrame, share_base) 
             "CPRD": prev_close,
             "DEVpc": devpc,
             "IIDpc": int(interval_days) if (interval_days is not None and isinstance(interval_days, (int, np.integer)) and int(interval_days) >= 0) else None,
+            "D17": d17_value,
             **dev_values,
         },
         "detail": {
@@ -4448,6 +4457,7 @@ def _compute_home_snapshot_for_stock(ticker: str, df: pd.DataFrame, share_base) 
             "pm_reverse_index": int(Pm_idx) if (Pm_idx is not None and isinstance(Pm_idx, (int, np.integer))) else None,
             "devpc": devpc,
             "iidpc": int(interval_days) if (interval_days is not None and isinstance(interval_days, (int, np.integer)) and int(interval_days) >= 0) else None,
+            "d17": d17_value,
             "dev": dev_values,
             "dev_history": dev_history,
             "tor": tor_values,
@@ -4859,13 +4869,9 @@ PMAX_20_FIXED_INDICES: list = PMAX_26_FIXED_INDICES[:20]
 PMAX_23_FIXED_INDICES: list = PMAX_26_FIXED_INDICES[:23]
 PMAX_27_FIXED_INDICES: list = list(PMAX_26_FIXED_INDICES)
 
-BUY_POINT_26_FACTORS: list = [
-    1.296, 1.411, 1.680, 1.828, 2.177, 2.369, 2.821, 3.070, 3.656, 3.979,
-    4.738, 5.157, 5.613, 6.141, 6.684, 7.275, 7.959, 8.662, 10.314, 11.226,
-    13.367, 14.549, 17.324, 22.452, 29.098, 37.711,
-]
-BUY_POINT_20_FACTORS: list = BUY_POINT_26_FACTORS[:20]
-BUY_POINT_23_FACTORS: list = BUY_POINT_26_FACTORS[:23]
+BUY_POINT_34_FACTORS: list = list(UPTREND_FACTORS)
+BUY_POINT_20_FACTORS: list = BUY_POINT_34_FACTORS[:20]
+BUY_POINT_23_FACTORS: list = BUY_POINT_34_FACTORS[:23]
 
 _F2_CSS_TABLE_INJECTED_KEY = "__f2_23x6_table_css_injected_20260907__"
 _F2_GLOBAL_CSS = """
@@ -5096,7 +5102,7 @@ def calc_pmax_index6_matrix(df: pd.DataFrame,
         res["index_rows"] = idx_rows
 
         idx_26 = []
-        for i, v in enumerate(PMAX_26_FIXED_INDICES):
+        for i, v in enumerate(DOWNTREND_FACTORS):
             fv = float(v)
             idx_26.append({
                 "idx": i,
@@ -5224,11 +5230,11 @@ def calc_pmax_index6_matrix(df: pd.DataFrame,
 
 def calc_buy_point_matrix(df: pd.DataFrame,
                           pb_value: float,
-                          recent_rows: int = 26):
+                          recent_rows: int = 34):
     """
-    上升趨勢買點參數矩陣（搭配 BUY_POINT_26_FACTORS 26 階上升係數）：
+    上升趨勢買點參數矩陣（搭配圖3的34階上升係數）：
       Pb          = 使用者手動輸入的「股價最低值」(基礎變數)
-      Factor[i]   = BUY_POINT_26_FACTORS[i] （1.296 → 37.711，遞升）
+      Factor[i]   = UPTREND_FACTORS[i] （1.050 → 28.607，遞升）
       Pb×Factor   = Pb × Factor[i] （買點目標價位 Pb*F）
       Dev[i]      = round(CP[i] / Pb, 3)
       FactorDev[i]= DatePb[i] * FCPTORAmp[i]
@@ -5279,7 +5285,7 @@ def calc_buy_point_matrix(df: pd.DataFrame,
             amp_s = pd.Series(np.nan, index=df.index)
 
         idx_26 = []
-        for i, v in enumerate(BUY_POINT_26_FACTORS):
+        for i, v in enumerate(BUY_POINT_34_FACTORS):
             fv = float(v)
             idx_26.append({
                 "idx": i,
@@ -5330,8 +5336,8 @@ def calc_buy_point_matrix(df: pd.DataFrame,
                 "amp": amp_v,
             })
 
-            factor_idx = i if i < len(BUY_POINT_26_FACTORS) else (len(BUY_POINT_26_FACTORS) - 1)
-            f_i = float(BUY_POINT_26_FACTORS[factor_idx])
+            factor_idx = i if i < len(BUY_POINT_34_FACTORS) else (len(BUY_POINT_34_FACTORS) - 1)
+            f_i = float(BUY_POINT_34_FACTORS[factor_idx])
             date_pb_i = float(pb_v * f_i)
 
             fcpt = float("nan")
@@ -5419,31 +5425,30 @@ def _f2_short_date(ds, fallback: str = "") -> str:
         return fallback or str(ds or "")
 
 
-def render_f2_23x6_matrix(matrix, expand_rows: int = 26, expand_cols: int = 20,
+def render_f2_23x6_matrix(matrix, expand_rows: int = 34, expand_cols: int = 34,
                          prefix: str = "f2_", title_extra: str = ""):
-    """26 行 × 6 欄矩陣：左 #/Factor/Pm×Factor/Dev 固定；右 Date/CP/TUR/Amp 依選定矩陣時序滾動顯示 expand_cols 行。
-    每行（# 1..26）固定 8 欄（# Factor Pm×Factor Dev Date CP TUR Amp）。"""
+    """34行下降趨勢矩陣：Factor/Pm*F/Dev + Date/CP/TUR/Amp。"""
     if matrix is None:
-        st.info("F2 26×6 矩陣：未產生數據")
+        st.info("下降趨勢 34行矩陣：未產生數據")
         return
     if not matrix.get("ok"):
-        st.info(f"F2 26×6 矩陣未產生：{matrix.get('reason') or ''}")
+        st.info(f"下降趨勢 34行矩陣未產生：{matrix.get('reason') or ''}")
         return
     idx_rows = list(matrix.get("index_rows_26") or matrix.get("index_rows_23") or [])
     cp_rows = list(matrix.get("cp_rows") or [])
     if not idx_rows:
-        st.info("F2 26×6 矩陣：缺少 Factor 列")
+        st.info("下降趨勢 34行矩陣：缺少 Factor 列")
         return
     try:
-        expand_rows_i = max(1, min(int(expand_rows or 26), 100))
+        expand_rows_i = max(1, min(int(expand_rows or 34), 100))
     except Exception:
-        expand_rows_i = 26
+        expand_rows_i = 34
     try:
         expand_cols_i = max(1, min(int(expand_cols or 20), 40))
     except Exception:
         expand_cols_i = 20
-    render_rows_i = 26
-    # 為了讓 26 行「固定位置」：如果 Index 列不足，補空。
+    render_rows_i = min(expand_rows_i, 34)
+    # 為了讓34行固定位置：如果 Factor 列不足則補位。
     if len(idx_rows) < expand_rows_i:
         pad = expand_rows_i - len(idx_rows)
         last_idx = list(idx_rows)
@@ -5463,11 +5468,10 @@ def render_f2_23x6_matrix(matrix, expand_rows: int = 26, expand_cols: int = 20,
     elif len(idx_rows) > expand_rows_i:
         idx_rows = list(idx_rows[:expand_rows_i])
 
-    # 右側 4 欄 × 26 列：依日期 DESC（新→舊），#1 = 最新/今日（搭配 Factor 遞降最上方 = 最大 Factor）
-    date_cols_asc = list(cp_rows[-26:]) if len(cp_rows) > 26 else list(cp_rows)
+    # 右側依日期 DESC（新→舊），Factor 按圖2由小至大排列。
+    date_cols_asc = list(cp_rows[-render_rows_i:]) if len(cp_rows) > render_rows_i else list(cp_rows)
     date_cols = list(reversed(date_cols_asc))
 
-    # Factor 遞降排列：#1 最大 Factor → #26 最小 Factor，搭配 date_cols DESC 一對一對齊
     idx_disp = list(idx_rows[:render_rows_i])
 
     _f2_ensure_global_css()
@@ -5484,9 +5488,9 @@ def render_f2_23x6_matrix(matrix, expand_rows: int = 26, expand_cols: int = 20,
     else:
         last_d = ""
     title = (
-        f"📋 F2 26×6 矩陣（顯示最近 {len(date_cols)} 交易日；"
-        f"Factor 遞降排列（#1 最大 → #26 最小）；"
-        f"右側 4 欄 26 列依日期 DESC（新→舊）；最上列 #1 = 最大 Factor + 當日最新參數；"
+        f"📋 股價下降趨勢 34行矩陣（顯示最近 {len(date_cols)} 交易日；"
+        f"Factor 遞增排列（0.035 → 0.953）；"
+        f"日期依 DESC（新→舊）；最上列 = 最小 Factor + 當日最新參數；"
         f"今日={today_d} / 資料最後日期={last_d}；"
         f"含表頭共 {render_rows_i+1} 列；8 欄完整橫向）"
     )
@@ -5509,7 +5513,7 @@ def render_f2_23x6_matrix(matrix, expand_rows: int = 26, expand_cols: int = 20,
     head = [
         "<th class='idx-cell'>#</th>",
         "<th class='factor-cell'>Factor</th>",
-        "<th class='pmf-cell'>Pm×Factor</th>",
+        "<th class='pmf-cell'>Pm*F</th>",
         "<th class='dev-col'>Dev</th>",
         "<th class='date-col'>Date</th>",
         "<th class='cp-col'>CP</th>",
@@ -5612,27 +5616,27 @@ def _buy_ensure_global_css():
         pass
 
 
-def render_buy_point_matrix(matrix, expand_rows: int = 26,
+def render_buy_point_matrix(matrix, expand_rows: int = 34,
                             prefix: str = "buy_", title_extra: str = ""):
-    """26 行 × 7 欄上升買點矩陣：Factor(遞升 1.296→37.711) / Dev / Date / Pb*F / CP / TOR / Amp
-    每行依序對應 26 個日期列（最新日期→最舊），#1 = 最小 Factor + 今日最新
+    """34行 × 7欄上升矩陣：Factor(1.050→28.607)/Dev/Date/Pb*F/CP/TOR/Amp。
+    每行依序對應34個日期列（最新日期→最舊），#1 = 最小 Factor + 今日最新。
     Dev = round(CP / Pb, 3)；Pb*F = Pb × Factor；FactorDev 用於後續買點判斷邏輯"""
     if matrix is None:
-        st.info("買點 26×7 矩陣：未產生數據")
+        st.info("上升趨勢 34×7 矩陣：未產生數據")
         return
     if not matrix.get("ok"):
-        st.info(f"買點 26×7 矩陣未產生：{matrix.get('reason') or ''}")
+        st.info(f"上升趨勢 34×7 矩陣未產生：{matrix.get('reason') or ''}")
         return
     idx_rows = list(matrix.get("index_rows_26") or matrix.get("index_rows_23") or [])
     cp_rows = list(matrix.get("cp_rows") or [])
     if not idx_rows:
-        st.info("買點 26×7 矩陣：缺少 Factor 列")
+        st.info("上升趨勢 34×7 矩陣：缺少 Factor 列")
         return
     try:
-        expand_rows_i = max(1, min(int(expand_rows or 26), 100))
+        expand_rows_i = max(1, min(int(expand_rows or 34), 100))
     except Exception:
-        expand_rows_i = 26
-    render_rows_i = min(expand_rows_i, 26)
+        expand_rows_i = 34
+    render_rows_i = min(expand_rows_i, 34)
     if len(idx_rows) < render_rows_i:
         last_idx = idx_rows[-1] if idx_rows else {"index": 0.0, "pb_x_factor": 0.0}
         extra = []
@@ -5646,7 +5650,7 @@ def render_buy_point_matrix(matrix, expand_rows: int = 26,
     elif len(idx_rows) > expand_rows_i:
         idx_rows = list(idx_rows[:expand_rows_i])
 
-    date_cols_asc = list(cp_rows[-26:]) if len(cp_rows) > 26 else list(cp_rows)
+    date_cols_asc = list(cp_rows[-34:]) if len(cp_rows) > 34 else list(cp_rows)
     date_cols = list(reversed(date_cols_asc))
 
     idx_disp = list(idx_rows[:render_rows_i])
@@ -5665,9 +5669,9 @@ def render_buy_point_matrix(matrix, expand_rows: int = 26,
     else:
         last_d = ""
     title = (
-        f"🟢 買點 26×7 矩陣（顯示最近 {len(date_cols)} 交易日；"
-        f"Factor 遞升排列（#1 最小 1.296 → #26 最大 37.711）；"
-        f"右側 5 欄 26 列依日期 DESC（新→舊）；最上列 #1 = 最小 Factor + 當日最新參數；"
+        f"🟢 股價上升趨勢 34×7 矩陣（顯示最近 {len(date_cols)} 交易日；"
+        f"Factor 遞升排列（#1 最小 1.050 → #34 最大 28.607）；"
+        f"右側5欄依日期 DESC（新→舊）；最上列 #1 = 最小 Factor + 當日最新參數；"
         f"今日={today_d} / 資料最後日期={last_d}；"
         f"含表頭共 {render_rows_i+1} 列；7 欄完整橫向）"
     )
@@ -6560,9 +6564,6 @@ def render_stock_section_navigation() -> str:
         ("stock-quick", "快速信號"),
         ("stock-data", "數據列表"),
         ("stock-interactive", "互動模式"),
-        ("stock-sma-matrix", "SMA Matrix"),
-        ("stock-price-interface", "Price界面"),
-        ("stock-turnover", "Turnover Rate"),
         ("stock-cdm", "CDM"),
     ]
     render_section_anchor_nav("單股導航", "點擊後自動滾動到對應區段，保留整頁內容連續瀏覽。", sections, "stock_anchor")
@@ -7269,6 +7270,14 @@ elif current_page == "home":
                     display: none !important;
                 }
 
+                div[data-testid="stHorizontalBlock"]:has(.home-d17-trigger)
+                button {
+                    background: #fde047 !important;
+                    color: #991b1b !important;
+                    border-color: #eab308 !important;
+                    font-weight: 800 !important;
+                }
+
                 @media (max-width: 768px) {
                     .home-stock-table-header {
                         grid-template-columns: repeat(9, 78px);
@@ -7350,8 +7359,10 @@ elif current_page == "home":
 
                     # Hidden CSS hook inside this exact HorizontalBlock.
                     with cols[0]:
+                        _d17_trigger = is_d17_triggered(row.get("D17"))
+                        _marker_class = "home-stock-card-marker home-d17-trigger" if _d17_trigger else "home-stock-card-marker"
                         st.markdown(
-                            '<span class="home-stock-card-marker" aria-hidden="true"></span>',
+                            f'<span class="{_marker_class}" aria-hidden="true"></span>',
                             unsafe_allow_html=True,
                         )
                         if st.button(
@@ -7434,9 +7445,11 @@ elif current_page == "stock":
     show_data = True
     show_interactive = True
     show_sma_line = True
-    show_sma_matrix = True
-    show_price_interface = True
-    show_turnover = True
+    # These three legacy diagnostic tables are intentionally hidden.  Their
+    # underlying calculations remain available to the other stock features.
+    show_sma_matrix = False
+    show_price_interface = False
+    show_turnover = False
     show_cdm = True
 
     render_scroll_anchor("stock-header")
@@ -7778,7 +7791,7 @@ elif current_page == "stock":
                 # ---- L4 第 1 塊（批准 APP-20260829-001-PMAX6DEV）：Pmax(212) 20 固定格點 × Dev0~5 六欄 12 日時序雙層並排
                 try:
                     pm6_matrix = calc_pmax_index6_matrix(df, pmax_window=212, avg_window=3,
-                                                          dev_offsets=[0,1,2,3,4,5], recent_rows=26)
+                                                          dev_offsets=[0,1,2,3,4,5], recent_rows=34)
                     st.markdown("##### 🟩 Pmax 20 固定格點 × Dev0~5 六視角（D-2 · 批准版）")
                     render_pmax_index6_panel(pm6_matrix, prefix=f"p6desk_{current_code.replace('.','_')}_")
                 except Exception as exc_p6:
@@ -7805,17 +7818,17 @@ elif current_page == "stock":
                         st.info(f"Sn 三元組 Dev 矩陣暫時無法計算：{type(exc_d2).__name__}: {str(exc_d2)[:120]}")
                 st.write("")
 
-                # ---- L4 第 2.5 塊：F2 26×6 矩陣（左 26 行 Factor/Pm×Factor 固定；右 Date/CP/TUR/Amp 依日期滾動）
+                # ---- L4 第 2.5 塊：圖2下降趨勢34行矩陣
                 st.write("")
                 try:
-                    render_f2_23x6_matrix(pm6_matrix, expand_rows=26, expand_cols=20,
+                    render_f2_23x6_matrix(pm6_matrix, expand_rows=34, expand_cols=34,
                                          prefix=f"f2desk_{current_code.replace('.', '_')}_",
                                          title_extra=display_ticker)
                 except Exception as exc_f2:
-                    st.info(f"F2 26×6 矩陣暫時無法渲染：{type(exc_f2).__name__}: {str(exc_f2)[:160]}")
+                    st.info(f"下降趨勢34行矩陣暫時無法渲染：{type(exc_f2).__name__}: {str(exc_f2)[:160]}")
                 st.write("")
 
-                # ---- L4 第 2.6 塊：買點 26×7 矩陣（上升趨勢；Factor 1.296→37.711；Dev=CP/Pb；Pb*F=Pb×Factor；FactorDev=DatePb*FCPTORAmp）
+                # ---- L4 第 2.6 塊：圖3上升趨勢34×7矩陣
                 st.write("")
                 try:
                     _curr_params_buy = (watchlist_data or {}).get(current_code, {}) or {}
@@ -7837,12 +7850,12 @@ elif current_page == "stock":
                             _pb_val_buy = None
                     buy_matrix = None
                     if _pb_val_buy is not None and _pb_val_buy > 0:
-                        buy_matrix = calc_buy_point_matrix(df, pb_value=_pb_val_buy, recent_rows=26)
+                        buy_matrix = calc_buy_point_matrix(df, pb_value=_pb_val_buy, recent_rows=34)
                     if buy_matrix is None:
-                        st.info("買點 26×7 矩陣：請先至「⚙️ 設定 CDM 自動檢測參數」設定 Pb 股價最低值（上升買點基礎變數）。")
+                        st.info("上升趨勢 34×7 矩陣：請先至「⚙️ 設定 CDM 自動檢測參數」設定 Pb 股價最低值。")
                     else:
-                        st.markdown("##### 🟢 買點 26×7 矩陣（上升趨勢；Dev=CP/Pb；Pb*F=Pb×Factor）")
-                        render_buy_point_matrix(buy_matrix, expand_rows=26,
+                        st.markdown("##### 🟢 股價上升趨勢 34×7 矩陣（Dev=CP/Pb；Pb*F=Pb×Factor）")
+                        render_buy_point_matrix(buy_matrix, expand_rows=34,
                                                prefix=f"buydesk_{current_code.replace('.', '_')}_",
                                                title_extra=display_ticker)
                         try:
@@ -7862,11 +7875,13 @@ elif current_page == "stock":
                         except Exception:
                             pass
                 except Exception as exc_buy:
-                    st.info(f"買點 26×7 矩陣暫時無法渲染：{type(exc_buy).__name__}: {str(exc_buy)[:160]}")
+                    st.info(f"上升趨勢34×7矩陣暫時無法渲染：{type(exc_buy).__name__}: {str(exc_buy)[:160]}")
                 st.write("")
 
                 # ---- L4 第 3 塊：原始數據列表（最近 60 日；2026-09-02 格式校準：YYMMDD；Close→CP；TUR3小數；Amp→Amp 2小數）
-                display_df = add_ttor_history_columns(df).tail(60).reset_index()
+                _display_source = add_ttor_history_columns(df)
+                _display_source["D17"] = calculate_d17_series(_display_source["Close"])
+                display_df = _display_source.tail(60).reset_index()
                 date_col = display_df.columns[0]
                 display_df["Date"] = pd.to_datetime(display_df[date_col]).dt.strftime("%y%m%d")
                 if date_col != "Date":
@@ -7879,7 +7894,7 @@ elif current_page == "stock":
                 }
                 show_cols = [
                     c
-                    for c in ["Date", "Close", "Turnover_Rate", "AMP", *TTOR_HISTORY_COLUMNS]
+                    for c in ["Date", "Close", "D17", "Turnover_Rate", "AMP", *TTOR_HISTORY_COLUMNS]
                     if c in display_df.columns
                 ]
                 if show_cols:
@@ -7893,7 +7908,20 @@ elif current_page == "stock":
                             display_df[_ttor_col] = pd.to_numeric(
                                 display_df[_ttor_col], errors="coerce"
                             ).round(2)
-                    st.dataframe(display_df, use_container_width=True, hide_index=True)
+                    _display_styled = display_df.style.format(
+                        {"D17": "{:+.2f}%"}, na_rep="—"
+                    )
+                    if hasattr(_display_styled, "map"):
+                        _display_styled = _display_styled.map(
+                            lambda value: "background-color:#fde047;color:#991b1b;font-weight:800" if is_d17_triggered(value) else "",
+                            subset=["D17"],
+                        )
+                    else:
+                        _display_styled = _display_styled.applymap(
+                            lambda value: "background-color:#fde047;color:#991b1b;font-weight:800" if is_d17_triggered(value) else "",
+                            subset=["D17"],
+                        )
+                    st.dataframe(_display_styled, use_container_width=True, hide_index=True)
                     with st.expander("🔎 TOR / Amp 計算來源（最新列）", expanded=False):
                         _ta_diag = build_tor_amp_diagnostics(
                             df.tail(2), ticker=current_code, share_base=share_base,

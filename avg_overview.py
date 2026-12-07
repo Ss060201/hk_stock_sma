@@ -7,6 +7,8 @@ from typing import Any, Dict, Iterable, Optional
 import numpy as np
 import pandas as pd
 
+from trend_utils import is_d17_triggered, latest_d17_value
+
 
 PEAK_LOOKBACK = 212
 SHORT_WINDOW = 3
@@ -39,6 +41,7 @@ INTERNAL_ALERT_COLUMNS = [
     "_Ttor_gt250_3d",
     "_Ttor_lt40_3d",
     "_Tamp_lt40_3d",
+    "_D17_drop_50",
 ]
 
 PERCENT_COLUMNS = [
@@ -213,6 +216,7 @@ def calculate_avg_overview_metrics(
     current_pos = len(work) - 1
     current_price = float(close.iloc[current_pos])
     result["Price"] = current_price
+    result["_D17_drop_50"] = is_d17_triggered(latest_d17_value(close))
 
     lookback = max(1, min(int(peak_lookback), len(work)))
     window_start = len(work) - lookback
@@ -333,6 +337,9 @@ def render_avg_overview_table(st_module: Any, rows: Iterable[Dict[str, Any]], ke
             alerts.append(f"{code}: Tamp 連續3天 < 40%")
     if alerts:
         st_module.warning("預警｜" + "；".join(alerts))
+    d17_codes = set(
+        frame.loc[frame["_D17_drop_50"].fillna(False), "Code"].astype(str)
+    )
     frame = frame[OVERVIEW_COLUMNS]
     formatters = {"Price": "{:.2f}", "IID (d)": "{:.0f}"}
     formatters.update({column: "{:+.2f}%" for column in PERCENT_COLUMNS})
@@ -351,6 +358,14 @@ def render_avg_overview_table(st_module: Any, rows: Iterable[Dict[str, Any]], ke
         styled = styled.map(color_value, subset=PERCENT_COLUMNS)
     else:  # pandas 2.0 compatibility
         styled = styled.applymap(color_value, subset=PERCENT_COLUMNS)
+    code_style = lambda value: (
+        "background-color:#fde047;color:#991b1b;font-weight:800"
+        if str(value) in d17_codes else ""
+    )
+    if hasattr(styled, "map"):
+        styled = styled.map(code_style, subset=["Code"])
+    else:
+        styled = styled.applymap(code_style, subset=["Code"])
     st_module.dataframe(
         styled,
         use_container_width=True,
