@@ -6560,9 +6560,6 @@ def render_stock_section_navigation() -> str:
         ("stock-quick", "快速信號"),
         ("stock-data", "數據列表"),
         ("stock-interactive", "互動模式"),
-        ("stock-sma-matrix", "SMA Matrix"),
-        ("stock-price-interface", "Price界面"),
-        ("stock-turnover", "Turnover Rate"),
         ("stock-cdm", "CDM"),
     ]
     render_section_anchor_nav("單股導航", "點擊後自動滾動到對應區段，保留整頁內容連續瀏覽。", sections, "stock_anchor")
@@ -7434,9 +7431,11 @@ elif current_page == "stock":
     show_data = True
     show_interactive = True
     show_sma_line = True
-    show_sma_matrix = True
-    show_price_interface = True
-    show_turnover = True
+    # These three legacy diagnostic tables are intentionally hidden.  Their
+    # underlying calculations remain available to the other stock features.
+    show_sma_matrix = False
+    show_price_interface = False
+    show_turnover = False
     show_cdm = True
 
     render_scroll_anchor("stock-header")
