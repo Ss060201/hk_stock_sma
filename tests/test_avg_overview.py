@@ -4,11 +4,14 @@ import numpy as np
 import pandas as pd
 
 from avg_overview import (
+    AMP_DISPLAY_FORMAT,
     TTOR_DISPLAY_FORMAT,
     TTOR_HISTORY_COLUMNS,
+    TUR_DISPLAY_FORMAT,
     add_ttor_history_columns,
     build_avg_overview_frame,
     calculate_avg_overview_metrics,
+    format_cp_display,
     render_avg_overview_table,
     sort_and_filter_avg_overview_frame,
 )
@@ -177,6 +180,12 @@ class AvgOverviewTests(unittest.TestCase):
     def test_ttor_display_format_uses_two_decimal_places(self):
         self.assertEqual(TTOR_DISPLAY_FORMAT.format(132.7), "132.70")
         self.assertEqual(TTOR_DISPLAY_FORMAT.format(40.84), "40.84")
+
+    def test_diagnostic_number_formats_remove_redundant_zeroes(self):
+        self.assertEqual(format_cp_display(1.31), "1.31")
+        self.assertEqual(format_cp_display(1.265), "1.265")
+        self.assertEqual(TUR_DISPLAY_FORMAT.format(0.701), "0.701")
+        self.assertEqual(AMP_DISPLAY_FORMAT.format(3.45), "3.45")
 
     def test_ttor_history_columns_do_not_use_future_turnover(self):
         frame = make_frame(23)

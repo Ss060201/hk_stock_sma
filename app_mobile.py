@@ -29,10 +29,13 @@ from turnover_utils import (
     compute_safe_amplitude,
 )
 from avg_overview import (
+    AMP_DISPLAY_FORMAT,
     TTOR_DISPLAY_FORMAT,
     TTOR_HISTORY_COLUMNS,
+    TUR_DISPLAY_FORMAT,
     add_ttor_history_columns,
     calculate_avg_overview_metrics,
+    format_cp_display,
     render_avg_overview_table,
 )
 from ticker_utils import to_yahoo_hk_ticker
@@ -4135,6 +4138,15 @@ else:
                             ).round(2)
                     st.markdown("##### 📋 數據列表（最近 40 日）")
                     _show_formats_m = {"D17": "{:+.2f}%"}
+                    _show_formats_m.update({
+                        column: formatter
+                        for column, formatter in {
+                            "CP": format_cp_display,
+                            "TUR": TUR_DISPLAY_FORMAT,
+                            "Amp": AMP_DISPLAY_FORMAT,
+                        }.items()
+                        if column in show_df.columns
+                    })
                     _show_formats_m.update({
                         column: TTOR_DISPLAY_FORMAT
                         for column in TTOR_HISTORY_COLUMNS

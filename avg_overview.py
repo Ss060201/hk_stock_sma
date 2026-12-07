@@ -19,6 +19,16 @@ HISTORY_SUM_DAYS = 14
 TTOR_DISPLAY_DAYS = 7
 TTOR_HISTORY_COLUMNS = ["Ttor"] + [f"Ttor-{offset}" for offset in range(1, TTOR_DISPLAY_DAYS)]
 TTOR_DISPLAY_FORMAT = "{:.2f}"
+TUR_DISPLAY_FORMAT = "{:.3f}"
+AMP_DISPLAY_FORMAT = "{:.2f}"
+
+
+def format_cp_display(value: object) -> str:
+    """Show HK prices with at most three decimals and no redundant zero tail."""
+    try:
+        return f"{float(value):.3f}".rstrip("0").rstrip(".")
+    except (TypeError, ValueError):
+        return "—"
 
 OVERVIEW_COLUMNS = [
     "Code",

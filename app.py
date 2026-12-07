@@ -34,10 +34,13 @@ from turnover_utils import (
     compute_safe_amplitude,
 )
 from avg_overview import (
+    AMP_DISPLAY_FORMAT,
     TTOR_DISPLAY_FORMAT,
     TTOR_HISTORY_COLUMNS,
+    TUR_DISPLAY_FORMAT,
     add_ttor_history_columns,
     calculate_avg_overview_metrics,
+    format_cp_display,
     render_avg_overview_table,
 )
 from ticker_utils import to_yahoo_hk_ticker
@@ -7920,6 +7923,15 @@ elif current_page == "stock":
                                 display_df[_ttor_col], errors="coerce"
                             ).round(2)
                     _display_formats = {"D17": "{:+.2f}%"}
+                    _display_formats.update({
+                        column: formatter
+                        for column, formatter in {
+                            "CP": format_cp_display,
+                            "TUR": TUR_DISPLAY_FORMAT,
+                            "Amp": AMP_DISPLAY_FORMAT,
+                        }.items()
+                        if column in display_df.columns
+                    })
                     _display_formats.update({
                         column: TTOR_DISPLAY_FORMAT
                         for column in TTOR_HISTORY_COLUMNS
