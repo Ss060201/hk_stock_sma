@@ -95,10 +95,13 @@ def get_db(db_path: Optional[str] = None):
             conn.execute("PRAGMA synchronous=NORMAL")
             conn.execute("PRAGMA foreign_keys=ON")
             _CONN_CACHE[cache_key] = conn
-    try:
-        yield conn
-    except Exception:
-        raise
+        # Keep the shared lock for the complete DB operation.  Artifact
+        # replacement can then safely snapshot/merge/replace without another
+        # thread writing a watchlist row in the middle of that sequence.
+        try:
+            yield conn
+        except Exception:
+            raise
 
 
 def ensure_schema(db_path: Optional[str] = None) -> None:
@@ -614,3 +617,62 @@ def list_watchlist_symbols(
                 item["params"] = {}
         out.append(item)
     return out
+
+
+def replace_cache_database_preserving_watchlist(
+    source_db_path: str,
+    target_db_path: Optional[str] = None,
+) -> int:
+    """Atomically replace the market DB without losing watchlist writes."""
+    source_path = os.path.abspath(get_cache_db_path(source_db_path))
+    target_path = os.path.abspath(get_cache_db_path(target_db_path))
+    if source_path == target_path:
+        raise ValueError("Source and target cache paths must differ.")
+
+    # This is the same lock used by watchlist upserts/deletes.  No UI write can
+    # land between the snapshot and os.replace.
+    with _LOCK:
+        ensure_schema(source_path)
+        preserved_rows: List[Dict[str, Any]] = []
+        if os.path.exists(target_path):
+            ensure_schema(target_path)
+            with get_db(target_path) as target_conn:
+                preserved_rows = [
+                    dict(row)
+                    for row in target_conn.execute(
+                        "SELECT symbol,params_json,added_ts,updated_ts,source FROM watchlist"
+                    ).fetchall()
+                ]
+
+        with get_db(source_path) as source_conn:
+            for row in preserved_rows:
+                source_conn.execute(
+                    "INSERT INTO watchlist(symbol,params_json,added_ts,updated_ts,source) "
+                    "VALUES(?,?,?,?,?) ON CONFLICT(symbol) DO UPDATE SET "
+                    "params_json=excluded.params_json, added_ts=excluded.added_ts, "
+                    "updated_ts=excluded.updated_ts, source=excluded.source",
+                    (
+                        row.get("symbol"), row.get("params_json"),
+                        int(row.get("added_ts") or 0), int(row.get("updated_ts") or 0),
+                        row.get("source") or "artifact_preserve",
+                    ),
+                )
+            try:
+                source_conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            except Exception:
+                pass
+
+        # Cached connections otherwise keep reading the old, unlinked file.
+        for cache_key, conn in list(_CONN_CACHE.items()):
+            if cache_key[1] in {source_path, target_path}:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+                _CONN_CACHE.pop(cache_key, None)
+
+        parent = os.path.dirname(target_path)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        os.replace(source_path, target_path)
+        return len(preserved_rows)

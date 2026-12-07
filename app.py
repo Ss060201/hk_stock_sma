@@ -173,6 +173,7 @@ _set_stat = None
 _upsert_watchlist_symbol = None
 _delete_watchlist_symbol = None
 _list_watchlist_symbols = None
+_replace_cache_database_preserving_watchlist = None
 
 # ===== 桌面版背景全域 Route 0/0.5 CDN：Tencent + Eastmoney（手機版已加但桌面版忘記 → 導致 Yahoo 401 全 20 支股票全滾 3 attempts 卡主頁）=====
 _NATIVE_TENCENT_OK_D = False
@@ -339,8 +340,13 @@ def _a1_fetch_latest_artifact_impl(gh_token: str) -> Tuple[bool, str, int, str]:
         except Exception:
             pass
         try:
-            os.replace(tmp_db_path, final_db_path)
-        except Exception:
+            if _replace_cache_database_preserving_watchlist is not None:
+                _replace_cache_database_preserving_watchlist(tmp_db_path, final_db_path)
+            else:
+                os.replace(tmp_db_path, final_db_path)
+        except Exception as replace_exc:
+            if _replace_cache_database_preserving_watchlist is not None:
+                return False, "", valid_n, f"atomic db replace error: {type(replace_exc).__name__}"
             try:
                 shutil.copy2(tmp_db_path, final_db_path)
             except Exception as e2:
@@ -435,6 +441,7 @@ try:
         upsert_watchlist_symbol as _upsert_watchlist_symbol,
         delete_watchlist_symbol as _delete_watchlist_symbol,
         list_watchlist_symbols as _list_watchlist_symbols,
+        replace_cache_database_preserving_watchlist as _replace_cache_database_preserving_watchlist,
     )
     # ⛔ 舊 L278 移除全域 _a1_sync_artifact_v5()（會在 GitHub API 120s timeout 卡死全黑頁）→ 改背景 thread 非同步
     try:
@@ -1240,7 +1247,7 @@ def get_watchlist_from_db():
         cache_ts_key = "_wl_cache_ts_v2"
         cache_val = st.session_state.get(cache_key, None)
         cache_ts = st.session_state.get(cache_ts_key, 0.0)
-        if cache_val is not None and isinstance(cache_val, dict) and (now - cache_ts) < 60.0:
+        if cache_val and isinstance(cache_val, dict) and (now - cache_ts) < 60.0:
             return dict(cache_val)
         wl = get_watchlist_local_sqlite_fallback_d()
         db = None
@@ -1293,11 +1300,14 @@ def get_watchlist_from_db():
                             pass
         except Exception:
             pass
-        try:
-            st.session_state[cache_key] = dict(wl) if isinstance(wl, dict) else {}
-            st.session_state[cache_ts_key] = now
-        except Exception:
-            pass
+        if wl:
+            try:
+                st.session_state[cache_key] = dict(wl)
+                st.session_state[cache_ts_key] = now
+            except Exception:
+                pass
+        elif cache_val and isinstance(cache_val, dict):
+            return dict(cache_val)
         return dict(wl) if isinstance(wl, dict) else {}
     except Exception:
         return get_watchlist_local_sqlite_fallback_d()
