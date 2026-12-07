@@ -29,6 +29,7 @@ from turnover_utils import (
     compute_safe_amplitude,
 )
 from avg_overview import (
+    TTOR_DISPLAY_FORMAT,
     TTOR_HISTORY_COLUMNS,
     add_ttor_history_columns,
     calculate_avg_overview_metrics,
@@ -97,6 +98,7 @@ _set_stat_m = None
 _upsert_watchlist_symbol_m = None
 _delete_watchlist_symbol_m = None
 _list_watchlist_symbols_m = None
+_replace_cache_database_preserving_watchlist_m = None
 
 # --- Route 0 / 0.5 國內 CDN：腾讯 Tencent qt.gtimg.cn + 東方財富 Eastmoney push2his（手機版之前完全沒加，導致總覽 Yahoo 401 就全滅）---
 _NATIVE_TENCENT_OK_M = False
@@ -330,8 +332,13 @@ def _a1_fetch_latest_artifact_impl_m(gh_token: str) -> Tuple[bool, str, int, str
         except Exception:
             pass
         try:
-            os.replace(tmp_db_path, final_db_path)
-        except Exception:
+            if _replace_cache_database_preserving_watchlist_m is not None:
+                _replace_cache_database_preserving_watchlist_m(tmp_db_path, final_db_path)
+            else:
+                os.replace(tmp_db_path, final_db_path)
+        except Exception as replace_exc_m:
+            if _replace_cache_database_preserving_watchlist_m is not None:
+                return False, "", valid_n, f"atomic db replace error: {type(replace_exc_m).__name__}"
             try:
                 shutil.copy2(tmp_db_path, final_db_path)
             except Exception as e2:
@@ -530,6 +537,7 @@ try:
         upsert_watchlist_symbol as _upsert_watchlist_symbol_m,
         delete_watchlist_symbol as _delete_watchlist_symbol_m,
         list_watchlist_symbols as _list_watchlist_symbols_m,
+        replace_cache_database_preserving_watchlist as _replace_cache_database_preserving_watchlist_m,
     )
     # ⛔ 舊 L370 移除全域同步 A1 artifact（會在 GitHub API 120s timeout 卡死）→ 改下面 _bootstrap_background_init_m() 背景 thread 非同步
     try:
@@ -961,7 +969,7 @@ def get_watchlist_from_db():
         cache_ts_key = "_wl_cache_ts_v2"
         cache_val = st.session_state.get(cache_key, None)
         cache_ts = st.session_state.get(cache_ts_key, 0.0)
-        if cache_val is not None and isinstance(cache_val, dict) and (now - cache_ts) < 60.0:
+        if cache_val and isinstance(cache_val, dict) and (now - cache_ts) < 60.0:
             return dict(cache_val)
         wl = get_watchlist_local_sqlite_fallback_m()
         db = None
@@ -1014,11 +1022,14 @@ def get_watchlist_from_db():
                             pass
         except Exception:
             pass
-        try:
-            st.session_state[cache_key] = dict(wl) if isinstance(wl, dict) else {}
-            st.session_state[cache_ts_key] = now
-        except Exception:
-            pass
+        if wl:
+            try:
+                st.session_state[cache_key] = dict(wl)
+                st.session_state[cache_ts_key] = now
+            except Exception:
+                pass
+        elif cache_val and isinstance(cache_val, dict):
+            return dict(cache_val)
         return dict(wl) if isinstance(wl, dict) else {}
     except Exception:
         return get_watchlist_local_sqlite_fallback_m()
@@ -4123,7 +4134,13 @@ else:
                                 show_df[_ttor_col_m], errors="coerce"
                             ).round(2)
                     st.markdown("##### 📋 數據列表（最近 40 日）")
-                    _show_styled_m = show_df.style.format({"D17": "{:+.2f}%"}, na_rep="—")
+                    _show_formats_m = {"D17": "{:+.2f}%"}
+                    _show_formats_m.update({
+                        column: TTOR_DISPLAY_FORMAT
+                        for column in TTOR_HISTORY_COLUMNS
+                        if column in show_df.columns
+                    })
+                    _show_styled_m = show_df.style.format(_show_formats_m, na_rep="—")
                     if hasattr(_show_styled_m, "map"):
                         _show_styled_m = _show_styled_m.map(
                             lambda value: "background-color:#fde047;color:#991b1b;font-weight:800" if is_d17_triggered(value) else "",

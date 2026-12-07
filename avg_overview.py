@@ -18,6 +18,7 @@ LONG_OUTPUTS = 5
 HISTORY_SUM_DAYS = 14
 TTOR_DISPLAY_DAYS = 7
 TTOR_HISTORY_COLUMNS = ["Ttor"] + [f"Ttor-{offset}" for offset in range(1, TTOR_DISPLAY_DAYS)]
+TTOR_DISPLAY_FORMAT = "{:.2f}"
 
 OVERVIEW_COLUMNS = [
     "Code",
