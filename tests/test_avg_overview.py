@@ -196,6 +196,17 @@ class AvgOverviewTests(unittest.TestCase):
         row_broken = calculate_avg_overview_metrics(frame, "0005")
         self.assertFalse(row_broken["_Ttor_gt250_3d"])
 
+    def test_d17_drop_trigger_is_propagated_to_overview_row(self):
+        frame = make_frame(18)
+        frame["Close"] = [100.0] + [90.0] * 16 + [49.0]
+        frame["High"] = frame["Close"]
+        row = calculate_avg_overview_metrics(frame, "0005")
+        self.assertTrue(row["_D17_drop_50"])
+
+        frame.loc[frame.index[-1], ["Close", "High"]] = 51.0
+        row_not_triggered = calculate_avg_overview_metrics(frame, "0005")
+        self.assertFalse(row_not_triggered["_D17_drop_50"])
+
 
 if __name__ == "__main__":
     unittest.main()
