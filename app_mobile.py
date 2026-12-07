@@ -29,6 +29,7 @@ from turnover_utils import (
     compute_safe_amplitude,
 )
 from avg_overview import (
+    TTOR_DISPLAY_FORMAT,
     TTOR_HISTORY_COLUMNS,
     add_ttor_history_columns,
     calculate_avg_overview_metrics,
@@ -4133,7 +4134,13 @@ else:
                                 show_df[_ttor_col_m], errors="coerce"
                             ).round(2)
                     st.markdown("##### 📋 數據列表（最近 40 日）")
-                    _show_styled_m = show_df.style.format({"D17": "{:+.2f}%"}, na_rep="—")
+                    _show_formats_m = {"D17": "{:+.2f}%"}
+                    _show_formats_m.update({
+                        column: TTOR_DISPLAY_FORMAT
+                        for column in TTOR_HISTORY_COLUMNS
+                        if column in show_df.columns
+                    })
+                    _show_styled_m = show_df.style.format(_show_formats_m, na_rep="—")
                     if hasattr(_show_styled_m, "map"):
                         _show_styled_m = _show_styled_m.map(
                             lambda value: "background-color:#fde047;color:#991b1b;font-weight:800" if is_d17_triggered(value) else "",

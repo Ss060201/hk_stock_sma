@@ -34,6 +34,7 @@ from turnover_utils import (
     compute_safe_amplitude,
 )
 from avg_overview import (
+    TTOR_DISPLAY_FORMAT,
     TTOR_HISTORY_COLUMNS,
     add_ttor_history_columns,
     calculate_avg_overview_metrics,
@@ -7918,8 +7919,14 @@ elif current_page == "stock":
                             display_df[_ttor_col] = pd.to_numeric(
                                 display_df[_ttor_col], errors="coerce"
                             ).round(2)
+                    _display_formats = {"D17": "{:+.2f}%"}
+                    _display_formats.update({
+                        column: TTOR_DISPLAY_FORMAT
+                        for column in TTOR_HISTORY_COLUMNS
+                        if column in display_df.columns
+                    })
                     _display_styled = display_df.style.format(
-                        {"D17": "{:+.2f}%"}, na_rep="—"
+                        _display_formats, na_rep="—"
                     )
                     if hasattr(_display_styled, "map"):
                         _display_styled = _display_styled.map(
