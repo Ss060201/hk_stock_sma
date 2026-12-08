@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+from html import escape
 from typing import Any, Dict, Iterable, Optional
+from urllib.parse import quote
 
 import numpy as np
 import pandas as pd
 
-from trend_utils import is_d17_triggered, latest_d17_value
+from trend_utils import DOWNTREND_FACTORS, is_d17_triggered, latest_d17_value
 
 
 PEAK_LOOKBACK = 212
@@ -21,6 +23,19 @@ TTOR_HISTORY_COLUMNS = ["Ttor"] + [f"Ttor-{offset}" for offset in range(1, TTOR_
 TTOR_DISPLAY_FORMAT = "{:.2f}"
 TUR_DISPLAY_FORMAT = "{:.3f}"
 AMP_DISPLAY_FORMAT = "{:.2f}"
+UPTREND_TRIGGER_DEV = 1.205
+
+TRIGGER_SIGNAL_DEFINITIONS = [
+    ("TS1", "下跌趨勢 Dev 低於係數後向上收復", "_TS1_downtrend_recovery"),
+    ("TS2", "上升趨勢 Dev 大於 1.205", "_TS2_uptrend_1205"),
+    ("TS3", "股價 17 個交易日內最大跌幅超過 50%", "_D17_drop_50"),
+    ("TS4", "Ttor 連續 3 天小於 40%", "_Ttor_lt40_3d"),
+    ("TS5", "Ttor 連續 3 天大於 250%", "_Ttor_gt250_3d"),
+    ("TS6", "Tamp 連續 3 天小於 40%", "_Tamp_lt40_3d"),
+    ("TS7", "預留 signal", None),
+    ("TS8", "預留 signal", None),
+    ("TS9", "預留 signal", None),
+]
 
 
 def format_cp_display(value: object) -> str:
@@ -49,6 +64,8 @@ OVERVIEW_COLUMNS = [
 ]
 
 INTERNAL_ALERT_COLUMNS = [
+    "_TS1_downtrend_recovery",
+    "_TS2_uptrend_1205",
     "_Ttor_gt250_3d",
     "_Ttor_lt40_3d",
     "_Tamp_lt40_3d",
@@ -196,6 +213,7 @@ def calculate_avg_overview_metrics(
     code: object,
     ref_date: Optional[object] = None,
     peak_lookback: int = PEAK_LOOKBACK,
+    pb_value: Optional[object] = None,
 ) -> Dict[str, Any]:
     """Calculate one row for the Avg overview.
 
@@ -247,6 +265,28 @@ def calculate_avg_overview_metrics(
     result["IID (d)"] = int(iid)
     result["Dpnc"] = (current_price / peak_price - 1.0) * 100.0 if peak_price != 0 else float("nan")
     result["Dpnc/d"] = result["Dpnc"] / iid if iid > 0 else float("nan")
+
+    # TS1 follows the existing Pmax downtrend factor ladder.  A recovery is a
+    # fresh upward crossing: the preceding close was at/below a listed factor
+    # of Pmax and the current close has moved back above it.
+    if current_pos > 0 and peak_price > 0:
+        previous_price = float(close.iloc[current_pos - 1])
+        previous_dev = previous_price / peak_price
+        current_dev = current_price / peak_price
+        result["_TS1_downtrend_recovery"] = any(
+            previous_dev <= float(factor) < current_dev
+            for factor in DOWNTREND_FACTORS
+        )
+
+    # TS2 reuses the buy-point definition Dev=CP/Pb.  Use the saved Pb when
+    # supplied; otherwise use the same 212-row Low fallback as the stock page.
+    pb = pd.to_numeric(pd.Series([pb_value]), errors="coerce").iloc[0]
+    if pd.isna(pb) or not np.isfinite(float(pb)) or float(pb) <= 0:
+        low_window = _as_numeric(work.iloc[-lookback:], "Low")
+        low_window = low_window[np.isfinite(low_window) & (low_window > 0)]
+        pb = float(low_window.min()) if not low_window.empty else float("nan")
+    if pd.notna(pb) and np.isfinite(float(pb)) and float(pb) > 0:
+        result["_TS2_uptrend_1205"] = bool(current_price / float(pb) > UPTREND_TRIGGER_DEV)
 
     turnover = _as_numeric(work, "Turnover_Rate")
     amplitude = _as_numeric(work, "AMP")
@@ -315,6 +355,65 @@ def sort_and_filter_avg_overview_frame(
     if column is None:
         return frame
     return frame.sort_values(column, ascending=not descending, na_position="last", kind="stable")
+
+
+def build_trigger_signal_rows(rows: Iterable[Dict[str, Any]]) -> list[Dict[str, Any]]:
+    """Build TS1..TS9 rows from the shared overview calculations."""
+    frame = build_avg_overview_frame(rows)
+    output: list[Dict[str, Any]] = []
+    for signal_code, details, flag_column in TRIGGER_SIGNAL_DEFINITIONS:
+        codes: list[str] = []
+        if flag_column and not frame.empty:
+            codes = (
+                frame.loc[frame[flag_column].fillna(False), "Code"]
+                .dropna()
+                .astype(str)
+                .tolist()
+            )
+        output.append({"S code": signal_code, "Code": codes, "details": details})
+    return output
+
+
+def render_trigger_signal_list(st_module: Any, rows: Iterable[Dict[str, Any]]) -> None:
+    """Render the homepage trigger list with links to each stock data list."""
+    signal_rows = build_trigger_signal_rows(rows)
+    body = []
+    for item in signal_rows:
+        links = []
+        for code in item["Code"]:
+            code_text = str(code).strip().upper()
+            href = (
+                f"?wl_action=nav&amp;wl_ticker={quote(code_text)}"
+                "&amp;wl_section=data#stock-data"
+            )
+            links.append(f'<a href="{href}" target="_self">{escape(code_text)}</a>')
+        code_html = "<br>".join(links) if links else "—"
+        body.append(
+            "<tr>"
+            f"<td>{escape(item['S code'])}</td>"
+            f"<td>{code_html}</td>"
+            f"<td>{escape(item['details'])}</td>"
+            "</tr>"
+        )
+    st_module.markdown(
+        """
+        <style>
+        .trigger-signal-table{width:100%;border-collapse:collapse;margin:0 0 1rem 0}
+        .trigger-signal-table th,.trigger-signal-table td{border:1px solid #6b7280;padding:.48rem .6rem;text-align:left;vertical-align:top}
+        .trigger-signal-table th{background:#84cc16;color:#17220a}
+        .trigger-signal-table td:first-child{width:5.5rem;font-weight:700}
+        .trigger-signal-table td:nth-child(2){width:12rem}
+        .trigger-signal-table a{font-weight:750;color:#075985;text-decoration:underline}
+        </style>
+        <h3>Trigger signal list</h3>
+        <table class="trigger-signal-table">
+          <thead><tr><th>S code</th><th>Code</th><th>details</th></tr></thead>
+          <tbody>
+        """
+        + "".join(body)
+        + "</tbody></table>",
+        unsafe_allow_html=True,
+    )
 
 
 def render_avg_overview_table(st_module: Any, rows: Iterable[Dict[str, Any]], key: str) -> None:
