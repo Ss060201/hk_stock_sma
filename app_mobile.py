@@ -37,6 +37,7 @@ from avg_overview import (
     calculate_avg_overview_metrics,
     format_cp_display,
     render_avg_overview_table,
+    render_trigger_signal_list,
 )
 from ticker_utils import to_yahoo_hk_ticker
 from trend_utils import (
@@ -2722,9 +2723,12 @@ except Exception:
 if _qp_m:
     _a = _qp_m.get("wl_action")
     _t = _qp_m.get("wl_ticker")
+    _section_m = _qp_m.get("wl_section")
     if isinstance(_a, list): _a = _a[0] if _a else ""
     if isinstance(_t, list): _t = _t[0] if _t else ""
+    if isinstance(_section_m, list): _section_m = _section_m[0] if _section_m else ""
     _a = str(_a or "").strip(); _t = str(_t or "").strip()
+    _section_m = str(_section_m or "").strip()
     if _t and _a in ("nav", "del"):
         try:
             st.query_params.clear()
@@ -2732,6 +2736,8 @@ if _qp_m:
             pass
         if _a == "nav":
             st.session_state.current_view = _t
+            if _section_m == "data":
+                st.session_state.pending_scroll_target_m = "stock-data"
             st.rerun()
         elif _a == "del":
             if remove_stock_from_db(_t):
@@ -2926,11 +2932,15 @@ if not current_code:
                             _df_avg_m,
                             _payload_m.get("ticker"),
                             ref_date=_ref_date_m,
+                            pb_value=(
+                                (watchlist_data.get(_payload_m.get("ticker"), {}) or {}).get("buy_point_pb")
+                            ),
                         )
                     )
                 except Exception:
                     continue
 
+        render_trigger_signal_list(st, _avg_overview_rows_m)
         render_avg_overview_table(st, _avg_overview_rows_m, key="avg_overview_mobile")
         if _avg_overview_rows_m:
             st.caption("Ttor / Tamp 使用前 14 個交易日總和，不包含基準日。")
@@ -4004,6 +4014,21 @@ else:
                 st.markdown(f"振蕩(MR): 計算中...")
 
         st.divider()
+        st.markdown('<span id="stock-data"></span>', unsafe_allow_html=True)
+        if st.session_state.pop("pending_scroll_target_m", None) == "stock-data":
+            components.html(
+                """
+                <script>
+                const doc = window.parent.document;
+                const scroll = () => {
+                  const target = doc.getElementById('stock-data');
+                  if (target) target.scrollIntoView({behavior:'smooth', block:'start'});
+                };
+                [0,200,600,1200].forEach(delay => window.parent.setTimeout(scroll, delay));
+                </script>
+                """,
+                height=0,
+            )
         # ---- L4 第 1 塊（批准 APP-20260829-001）手機版 Pmax20 固定格點 × Dev0~5 六視角
         try:
             pm6m = calc_pmax_index6_matrix_m(df, pmax_window=212, avg_window=3,

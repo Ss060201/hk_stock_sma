@@ -42,6 +42,7 @@ from avg_overview import (
     calculate_avg_overview_metrics,
     format_cp_display,
     render_avg_overview_table,
+    render_trigger_signal_list,
 )
 from ticker_utils import to_yahoo_hk_ticker
 from trend_utils import (
@@ -4282,7 +4283,12 @@ def get_data_v7(symbol, end_date):
 
     return result_df, result_share_base, False
 
-def _compute_home_snapshot_for_stock(ticker: str, df: pd.DataFrame, share_base) -> Optional[Dict[str, Any]]:
+def _compute_home_snapshot_for_stock(
+    ticker: str,
+    df: pd.DataFrame,
+    share_base,
+    pb_value: Optional[object] = None,
+) -> Optional[Dict[str, Any]]:
     if df is None or df.empty or len(df) < 2:
         return None
 
@@ -4421,7 +4427,7 @@ def _compute_home_snapshot_for_stock(ticker: str, df: pd.DataFrame, share_base) 
                 tor = float("nan")
             tor_values[f"TOR {p}"] = float(tor) if pd.notna(tor) else float("nan")
 
-    avg_overview = calculate_avg_overview_metrics(work_df, ticker)
+    avg_overview = calculate_avg_overview_metrics(work_df, ticker, pb_value=pb_value)
 
     dev_history = []
     history_start = max(0, len(work_df) - 6)
@@ -4485,7 +4491,11 @@ def _compute_home_snapshot_for_stock(ticker: str, df: pd.DataFrame, share_base) 
     }
 
 @st.cache_data(ttl=3600, show_spinner=False)
-def get_home_watchlist_snapshot(watchlist_codes: List[str], ref_date: str) -> Dict[str, Any]:
+def get_home_watchlist_snapshot(
+    watchlist_codes: List[str],
+    ref_date: str,
+    buy_point_pbs: Optional[Dict[str, object]] = None,
+) -> Dict[str, Any]:
     summaries: List[Dict[str, Any]] = []
     avg_overview_rows: List[Dict[str, Any]] = []
     details: Dict[str, Dict[str, Any]] = {}
@@ -4539,7 +4549,12 @@ def get_home_watchlist_snapshot(watchlist_codes: List[str], ref_date: str) -> Di
                 time.sleep(random.uniform(0.5, 1.1))
             continue
         raw_len = len(df)
-        snapshot = _compute_home_snapshot_for_stock(ticker, df, share_base)
+        snapshot = _compute_home_snapshot_for_stock(
+            ticker,
+            df,
+            share_base,
+            pb_value=(buy_point_pbs or {}).get(ticker),
+        )
         if not snapshot:
             diagnostic[ticker] = f"有效交易日不足：載入 {raw_len} 列，過濾 NaN/0 後不足 2 列可計算（Yahoo: {yt}，SQLite pre: {prefetched_status.get(str(ticker), 'N/A')}）"
             if not is_cached:
@@ -6990,6 +7005,7 @@ except Exception:
 if _qp:
     _action = str(_qp.get("wl_action", [""])[0] if isinstance(_qp.get("wl_action"), list) else _qp.get("wl_action", "")).strip()
     _tick = str(_qp.get("wl_ticker", [""])[0] if isinstance(_qp.get("wl_ticker"), list) else _qp.get("wl_ticker", "")).strip()
+    _section = str(_qp.get("wl_section", [""])[0] if isinstance(_qp.get("wl_section"), list) else _qp.get("wl_section", "")).strip()
     if _tick and _action in ("nav", "del"):
         try:
             st.query_params.clear()
@@ -6998,6 +7014,8 @@ if _qp:
         if _action == "nav":
             st.session_state.current_view = _tick
             set_current_page("stock", _tick)
+            if _section == "data":
+                queue_scroll_to_anchor("stock-data")
             st.rerun()
         elif _action == "del":
             if remove_stock_from_db(_tick):
@@ -7051,7 +7069,15 @@ elif current_page == "home":
     if not watchlist_list:
         st.info("👈 您的收藏清單為空，請從左側加入股票。")
     else:
-        snapshot = get_home_watchlist_snapshot(watchlist_list, str(st.session_state.ref_date))
+        _home_buy_point_pbs = {
+            code: (watchlist_data.get(code, {}) or {}).get("buy_point_pb")
+            for code in watchlist_list
+        }
+        snapshot = get_home_watchlist_snapshot(
+            watchlist_list,
+            str(st.session_state.ref_date),
+            _home_buy_point_pbs,
+        )
         summary_rows = snapshot.get("summaries", [])
         avg_overview_rows = snapshot.get("avg_overview", [])
         diagnostic = snapshot.get("diagnostic", {}) or {}
@@ -7090,6 +7116,7 @@ elif current_page == "home":
                 for tk, msg in sorted(diagnostic.items()):
                     st.caption(f"- `{tk}`：{msg}")
 
+        render_trigger_signal_list(st, avg_overview_rows)
         render_avg_overview_table(st, avg_overview_rows, key="avg_overview_desktop")
         if avg_overview_rows:
             st.caption("Ttor / Tamp 使用前 14 個交易日（t-14…t-1）的總和，不包含基準日。")

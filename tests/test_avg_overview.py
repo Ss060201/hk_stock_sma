@@ -10,9 +10,11 @@ from avg_overview import (
     TUR_DISPLAY_FORMAT,
     add_ttor_history_columns,
     build_avg_overview_frame,
+    build_trigger_signal_rows,
     calculate_avg_overview_metrics,
     format_cp_display,
     render_avg_overview_table,
+    render_trigger_signal_list,
     sort_and_filter_avg_overview_frame,
 )
 
@@ -220,6 +222,49 @@ class AvgOverviewTests(unittest.TestCase):
         frame.loc[frame.index[-1], ["Close", "High"]] = 51.0
         row_not_triggered = calculate_avg_overview_metrics(frame, "0005")
         self.assertFalse(row_not_triggered["_D17_drop_50"])
+
+    def test_ts1_detects_fresh_recovery_across_downtrend_factor(self):
+        frame = make_frame(30)
+        frame["High"] = 100.0
+        frame["Close"] = [100.0] + [50.0] * 27 + [43.0, 45.0]
+        row = calculate_avg_overview_metrics(frame, "0005")
+        self.assertTrue(row["_TS1_downtrend_recovery"])
+
+    def test_ts2_uses_cp_over_pb_and_strict_1205_threshold(self):
+        frame = make_frame(20)
+        frame.loc[frame.index[-1], "Close"] = 12.06
+        frame.loc[frame.index[-1], "High"] = 12.10
+        row = calculate_avg_overview_metrics(frame, "0005", pb_value=10.0)
+        self.assertTrue(row["_TS2_uptrend_1205"])
+        frame.loc[frame.index[-1], "Close"] = 12.05
+        row_equal = calculate_avg_overview_metrics(frame, "0005", pb_value=10.0)
+        self.assertFalse(row_equal["_TS2_uptrend_1205"])
+
+    def test_trigger_signal_rows_map_ts1_to_ts9(self):
+        rows = [
+            {"Code": "0005.HK", "_TS1_downtrend_recovery": True, "_Ttor_lt40_3d": True},
+            {"Code": "0700.HK", "_TS2_uptrend_1205": True, "_D17_drop_50": True},
+        ]
+        signals = build_trigger_signal_rows(rows)
+        self.assertEqual([row["S code"] for row in signals], [f"TS{i}" for i in range(1, 10)])
+        self.assertEqual(signals[0]["Code"], ["0005.HK"])
+        self.assertEqual(signals[1]["Code"], ["0700.HK"])
+        self.assertEqual(signals[2]["Code"], ["0700.HK"])
+        self.assertEqual(signals[6]["Code"], [])
+
+    def test_trigger_signal_renderer_links_to_stock_data_list(self):
+        class FakeStreamlit:
+            def __init__(self):
+                self.html = ""
+
+            def markdown(self, value, **kwargs):
+                self.html += value
+
+        fake = FakeStreamlit()
+        render_trigger_signal_list(fake, [{"Code": "0005.HK", "_D17_drop_50": True}])
+        self.assertIn("Trigger signal list", fake.html)
+        self.assertIn("wl_ticker=0005.HK", fake.html)
+        self.assertIn("wl_section=data#stock-data", fake.html)
 
 
 if __name__ == "__main__":
