@@ -2724,12 +2724,15 @@ if _qp_m:
     _a = _qp_m.get("wl_action")
     _t = _qp_m.get("wl_ticker")
     _section_m = _qp_m.get("wl_section")
+    _signal_id_m = _qp_m.get("signal_id")
     if isinstance(_a, list): _a = _a[0] if _a else ""
     if isinstance(_t, list): _t = _t[0] if _t else ""
     if isinstance(_section_m, list): _section_m = _section_m[0] if _section_m else ""
+    if isinstance(_signal_id_m, list): _signal_id_m = _signal_id_m[0] if _signal_id_m else ""
     _a = str(_a or "").strip(); _t = str(_t or "").strip()
     _section_m = str(_section_m or "").strip()
-    if _t and _a in ("nav", "del"):
+    _signal_id_m = str(_signal_id_m or "").strip().upper()
+    if _t and _a in ("nav", "del", "signal_reset"):
         try:
             st.query_params.clear()
         except Exception:
@@ -2742,6 +2745,11 @@ if _qp_m:
         elif _a == "del":
             if remove_stock_from_db(_t):
                 st.rerun()
+        elif _a == "signal_reset" and _signal_id_m:
+            _suppressed_m = dict(st.session_state.get("trigger_signal_suppressed", {}) or {})
+            _suppressed_m[f"{_signal_id_m}|{str(_t).strip().upper()}"] = True
+            st.session_state.trigger_signal_suppressed = _suppressed_m
+            st.rerun()
 
 current_code = _ss_get_safe_m("current_view", "")
 try:

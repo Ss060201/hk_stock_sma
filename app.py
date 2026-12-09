@@ -7006,7 +7006,8 @@ if _qp:
     _action = str(_qp.get("wl_action", [""])[0] if isinstance(_qp.get("wl_action"), list) else _qp.get("wl_action", "")).strip()
     _tick = str(_qp.get("wl_ticker", [""])[0] if isinstance(_qp.get("wl_ticker"), list) else _qp.get("wl_ticker", "")).strip()
     _section = str(_qp.get("wl_section", [""])[0] if isinstance(_qp.get("wl_section"), list) else _qp.get("wl_section", "")).strip()
-    if _tick and _action in ("nav", "del"):
+    _signal_id = str(_qp.get("signal_id", [""])[0] if isinstance(_qp.get("signal_id"), list) else _qp.get("signal_id", "")).strip().upper()
+    if _tick and _action in ("nav", "del", "signal_reset"):
         try:
             st.query_params.clear()
         except Exception:
@@ -7020,6 +7021,11 @@ if _qp:
         elif _action == "del":
             if remove_stock_from_db(_tick):
                 st.rerun()
+        elif _action == "signal_reset" and _signal_id:
+            _suppressed = dict(st.session_state.get("trigger_signal_suppressed", {}) or {})
+            _suppressed[f"{_signal_id}|{str(_tick).strip().upper()}"] = True
+            st.session_state.trigger_signal_suppressed = _suppressed
+            st.rerun()
 
 current_code = _ss_get_safe("current_view", "")
 current_page = _ss_get_safe("current_page", "home")
