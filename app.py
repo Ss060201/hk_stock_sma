@@ -44,7 +44,7 @@ from avg_overview import (
     render_avg_overview_table,
     render_trigger_signal_list,
 )
-from ticker_utils import to_yahoo_hk_ticker
+from ticker_utils import hk_ticker_storage_aliases, normalize_hk_code, to_yahoo_hk_ticker
 from trend_utils import (
     DOWNTREND_FACTORS,
     UPTREND_FACTORS,
@@ -1252,8 +1252,9 @@ def get_watchlist_from_db():
         cache_ts_key = "_wl_cache_ts_v2"
         cache_val = st.session_state.get(cache_key, None)
         cache_ts = st.session_state.get(cache_ts_key, 0.0)
+        deleted_ids = set(st.session_state.get("_wl_deleted_ids_v1", set()) or set())
         if cache_val and isinstance(cache_val, dict) and (now - cache_ts) < 60.0:
-            return dict(cache_val)
+            return {k: v for k, v in cache_val.items() if normalize_hk_code(k) not in deleted_ids}
         wl = get_watchlist_local_sqlite_fallback_d()
         db = None
         try:
@@ -1305,6 +1306,8 @@ def get_watchlist_from_db():
                             pass
         except Exception:
             pass
+        if deleted_ids:
+            wl = {k: v for k, v in wl.items() if normalize_hk_code(k) not in deleted_ids}
         if wl:
             try:
                 st.session_state[cache_key] = dict(wl)
@@ -1312,7 +1315,7 @@ def get_watchlist_from_db():
             except Exception:
                 pass
         elif cache_val and isinstance(cache_val, dict):
-            return dict(cache_val)
+            return {k: v for k, v in cache_val.items() if normalize_hk_code(k) not in deleted_ids}
         return dict(wl) if isinstance(wl, dict) else {}
     except Exception:
         return get_watchlist_local_sqlite_fallback_d()
@@ -1325,6 +1328,12 @@ def update_stock_in_db(symbol, params=None):
         return False
     try:
         saved_symbol = save_watchlist_symbol(db, symbol, params)
+        try:
+            deleted_ids = set(st.session_state.get("_wl_deleted_ids_v1", set()) or set())
+            deleted_ids.discard(normalize_hk_code(saved_symbol))
+            st.session_state["_wl_deleted_ids_v1"] = deleted_ids
+        except Exception:
+            pass
         st.toast(f"已同步 {saved_symbol}", icon="☁️")
         try:
             st.session_state.pop("_wl_cache_v2", None)
@@ -1352,17 +1361,25 @@ def remove_stock_from_db(symbol):
         return False
     try:
         removed_symbol = delete_watchlist_symbol(db, symbol)
-        st.toast(f"已移除 {removed_symbol}", icon="🗑️")
+        deleted_id = normalize_hk_code(removed_symbol or symbol)
+        try:
+            deleted_ids = set(st.session_state.get("_wl_deleted_ids_v1", set()) or set())
+            deleted_ids.add(deleted_id)
+            st.session_state["_wl_deleted_ids_v1"] = deleted_ids
+        except Exception:
+            pass
         try:
             st.session_state.pop("_wl_cache_v2", None)
             st.session_state.pop("_wl_cache_ts_v2", None)
         except Exception:
             pass
         if _CACHE_LAYER_OK and _delete_watchlist_symbol is not None:
-            try:
-                _delete_watchlist_symbol(removed_symbol if removed_symbol else symbol)
-            except Exception:
-                pass
+            for alias in hk_ticker_storage_aliases(removed_symbol or symbol):
+                try:
+                    _delete_watchlist_symbol(alias)
+                except Exception:
+                    pass
+        st.toast(f"已移除 {removed_symbol}", icon="🗑️")
         return True
     except Exception as e:
         err_msg = f"{type(e).__name__}: {str(e)}"

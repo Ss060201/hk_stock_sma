@@ -28,3 +28,22 @@ def normalize_hk_code(symbol: object) -> str:
 def to_yahoo_hk_ticker(symbol: object) -> str:
     code = normalize_hk_code(symbol)
     return f"{code}.HK" if code else ""
+
+
+def hk_ticker_storage_aliases(symbol: object) -> tuple[str, ...]:
+    """Return legacy/local spellings that may represent the same HK ticker."""
+    raw = str(symbol or "").strip().upper().replace(" ", "")
+    raw_code = raw[:-3] if raw.endswith(".HK") else raw
+    canonical = normalize_hk_code(raw)
+    aliases = [raw, raw_code, canonical]
+    if canonical.isdigit():
+        unpadded = str(int(canonical))
+        aliases.extend([unpadded, f"{canonical}.HK", f"{unpadded}.HK"])
+    output = []
+    seen = set()
+    for alias in aliases:
+        value = str(alias or "").strip().upper()
+        if value and value not in seen:
+            seen.add(value)
+            output.append(value)
+    return tuple(output)

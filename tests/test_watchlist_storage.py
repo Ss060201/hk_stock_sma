@@ -40,6 +40,15 @@ class FakeDocumentRef:
         node = self._store.get(self._path, {"data": None, "exists": False})
         return FakeSnapshot(node["exists"], node["data"] or {})
 
+    def update(self, data):
+        node = self._node()
+        if not node["exists"]:
+            raise RuntimeError("document does not exist")
+        current = dict(node["data"] or {})
+        for key in data:
+            current.pop(key, None)
+        node["data"] = current
+
     def delete(self):
         node = self._node()
         node["data"] = {}
@@ -110,6 +119,15 @@ class WatchlistStorageTests(unittest.TestCase):
         save_watchlist_symbol(db, "00290")
 
         delete_watchlist_symbol(db, "00290")
+
+        self.assertEqual(get_watchlist_from_firestore(db), {})
+
+    def test_delete_removes_padded_and_suffix_aliases(self):
+        db = FakeDB()
+        save_watchlist_symbol(db, "0917")
+        save_watchlist_symbol(db, "917")
+
+        delete_watchlist_symbol(db, "0917.HK")
 
         self.assertEqual(get_watchlist_from_firestore(db), {})
 
