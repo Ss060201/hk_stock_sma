@@ -39,7 +39,12 @@ from avg_overview import (
     render_avg_overview_table,
     render_trigger_signal_list,
 )
-from ticker_utils import hk_ticker_storage_aliases, normalize_hk_code, to_yahoo_hk_ticker
+from ticker_utils import (
+    hk_ticker_storage_aliases,
+    normalize_hk_code,
+    remove_hk_symbol_from_mapping,
+    to_yahoo_hk_ticker,
+)
 from trend_utils import (
     DOWNTREND_FACTORS,
     UPTREND_FACTORS,
@@ -1090,8 +1095,12 @@ def remove_stock_from_db(symbol):
         except Exception:
             pass
         try:
-            st.session_state.pop("_wl_cache_v2", None)
-            st.session_state.pop("_wl_cache_ts_v2", None)
+            cached_watchlist = st.session_state.get("_wl_cache_v2", {}) or {}
+            st.session_state["_wl_cache_v2"] = remove_hk_symbol_from_mapping(
+                cached_watchlist,
+                removed_symbol or symbol,
+            )
+            st.session_state["_wl_cache_ts_v2"] = float(time.time())
         except Exception:
             pass
         if _CACHE_LAYER_OK_M and _delete_watchlist_symbol_m is not None:
