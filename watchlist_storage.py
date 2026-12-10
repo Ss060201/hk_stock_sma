@@ -85,23 +85,28 @@ def _sync_legacy_watchlist_to_items(db, legacy_watchlist: Dict[str, Dict[str, An
 def get_watchlist_from_firestore(db) -> Dict[str, Dict[str, Any]]:
     watchlist: Dict[str, Dict[str, Any]] = {}
 
+    # The root document is the durable, single-read recovery source used after
+    # a Streamlit redeploy.  Read it before the per-symbol subcollection so a
+    # slow/failed stream cannot make an existing watchlist appear empty.
     try:
-        for doc in _items_collection_ref(db).stream():
+        legacy_watchlist = _load_legacy_watchlist(db)
+        watchlist.update(legacy_watchlist)
+    except Exception:
+        pass
+
+    try:
+        try:
+            item_stream = _items_collection_ref(db).stream(timeout=5.0)
+        except TypeError:
+            # Test doubles and older clients may not expose the timeout keyword.
+            item_stream = _items_collection_ref(db).stream()
+        for doc in item_stream:
             payload = doc.to_dict() or {}
             ticker = clean_watchlist_symbol(payload.get("ticker") or doc.id)
             if not ticker:
                 continue
             params = payload.get("params", payload)
             watchlist[ticker] = normalize_watchlist_params(params)
-    except Exception:
-        pass
-
-    try:
-        legacy_watchlist = _load_legacy_watchlist(db)
-        if legacy_watchlist:
-            _sync_legacy_watchlist_to_items(db, legacy_watchlist)
-        for ticker, params in legacy_watchlist.items():
-            watchlist.setdefault(ticker, params)
     except Exception:
         pass
 
