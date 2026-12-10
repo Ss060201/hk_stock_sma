@@ -273,6 +273,8 @@ class AvgOverviewTests(unittest.TestCase):
         self.assertIn("Date STd", fake.html)
         self.assertIn("2026-12-09", fake.html)
         self.assertIn("wl_action=signal_reset", fake.html)
+        self.assertIn("trigger-signal-table-wrap", fake.html)
+        self.assertIn("min-width:7.25rem;white-space:nowrap", fake.html)
 
     def test_reset_suppresses_active_signal_until_condition_clears(self):
         active = [{"Code": "0005.HK", "_D17_drop_50": True, "_TS3_date": "2026-12-09"}]
