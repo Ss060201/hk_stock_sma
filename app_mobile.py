@@ -39,7 +39,7 @@ from avg_overview import (
     render_avg_overview_table,
     render_trigger_signal_list,
 )
-from ticker_utils import to_yahoo_hk_ticker
+from ticker_utils import hk_ticker_storage_aliases, normalize_hk_code, to_yahoo_hk_ticker
 from trend_utils import (
     DOWNTREND_FACTORS,
     UPTREND_FACTORS,
@@ -973,8 +973,9 @@ def get_watchlist_from_db():
         cache_ts_key = "_wl_cache_ts_v2"
         cache_val = st.session_state.get(cache_key, None)
         cache_ts = st.session_state.get(cache_ts_key, 0.0)
+        deleted_ids = set(st.session_state.get("_wl_deleted_ids_v1", set()) or set())
         if cache_val and isinstance(cache_val, dict) and (now - cache_ts) < 60.0:
-            return dict(cache_val)
+            return {k: v for k, v in cache_val.items() if normalize_hk_code(k) not in deleted_ids}
         wl = get_watchlist_local_sqlite_fallback_m()
         db = None
         try:
@@ -1026,6 +1027,8 @@ def get_watchlist_from_db():
                             pass
         except Exception:
             pass
+        if deleted_ids:
+            wl = {k: v for k, v in wl.items() if normalize_hk_code(k) not in deleted_ids}
         if wl:
             try:
                 st.session_state[cache_key] = dict(wl)
@@ -1033,7 +1036,7 @@ def get_watchlist_from_db():
             except Exception:
                 pass
         elif cache_val and isinstance(cache_val, dict):
-            return dict(cache_val)
+            return {k: v for k, v in cache_val.items() if normalize_hk_code(k) not in deleted_ids}
         return dict(wl) if isinstance(wl, dict) else {}
     except Exception:
         return get_watchlist_local_sqlite_fallback_m()
@@ -1046,6 +1049,12 @@ def update_stock_in_db(symbol, params=None):
         return False
     try:
         saved_symbol = save_watchlist_symbol(db, symbol, params)
+        try:
+            deleted_ids = set(st.session_state.get("_wl_deleted_ids_v1", set()) or set())
+            deleted_ids.discard(normalize_hk_code(saved_symbol))
+            st.session_state["_wl_deleted_ids_v1"] = deleted_ids
+        except Exception:
+            pass
         st.toast(f"已同步 {saved_symbol}", icon="☁️")
         try:
             st.session_state.pop("_wl_cache_v2", None)
@@ -1073,17 +1082,25 @@ def remove_stock_from_db(symbol):
         return False
     try:
         removed_symbol = delete_watchlist_symbol(db, symbol)
-        st.toast(f"已移除 {removed_symbol}", icon="🗑️")
+        deleted_id = normalize_hk_code(removed_symbol or symbol)
+        try:
+            deleted_ids = set(st.session_state.get("_wl_deleted_ids_v1", set()) or set())
+            deleted_ids.add(deleted_id)
+            st.session_state["_wl_deleted_ids_v1"] = deleted_ids
+        except Exception:
+            pass
         try:
             st.session_state.pop("_wl_cache_v2", None)
             st.session_state.pop("_wl_cache_ts_v2", None)
         except Exception:
             pass
         if _CACHE_LAYER_OK_M and _delete_watchlist_symbol_m is not None:
-            try:
-                _delete_watchlist_symbol_m(removed_symbol if removed_symbol else symbol)
-            except Exception:
-                pass
+            for alias in hk_ticker_storage_aliases(removed_symbol or symbol):
+                try:
+                    _delete_watchlist_symbol_m(alias)
+                except Exception:
+                    pass
+        st.toast(f"已移除 {removed_symbol}", icon="🗑️")
         return True
     except Exception as e:
         err_msg = f"{type(e).__name__}: {str(e)}"
@@ -2724,12 +2741,15 @@ if _qp_m:
     _a = _qp_m.get("wl_action")
     _t = _qp_m.get("wl_ticker")
     _section_m = _qp_m.get("wl_section")
+    _signal_id_m = _qp_m.get("signal_id")
     if isinstance(_a, list): _a = _a[0] if _a else ""
     if isinstance(_t, list): _t = _t[0] if _t else ""
     if isinstance(_section_m, list): _section_m = _section_m[0] if _section_m else ""
+    if isinstance(_signal_id_m, list): _signal_id_m = _signal_id_m[0] if _signal_id_m else ""
     _a = str(_a or "").strip(); _t = str(_t or "").strip()
     _section_m = str(_section_m or "").strip()
-    if _t and _a in ("nav", "del"):
+    _signal_id_m = str(_signal_id_m or "").strip().upper()
+    if _t and _a in ("nav", "del", "signal_reset"):
         try:
             st.query_params.clear()
         except Exception:
@@ -2742,6 +2762,11 @@ if _qp_m:
         elif _a == "del":
             if remove_stock_from_db(_t):
                 st.rerun()
+        elif _a == "signal_reset" and _signal_id_m:
+            _suppressed_m = dict(st.session_state.get("trigger_signal_suppressed", {}) or {})
+            _suppressed_m[f"{_signal_id_m}|{str(_t).strip().upper()}"] = True
+            st.session_state.trigger_signal_suppressed = _suppressed_m
+            st.rerun()
 
 current_code = _ss_get_safe_m("current_view", "")
 try:

@@ -3,6 +3,8 @@ from __future__ import annotations
 from copy import deepcopy
 from typing import Any, Dict
 
+from ticker_utils import hk_ticker_storage_aliases
+
 WATCHLIST_COLLECTION = "stock_app"
 WATCHLIST_DOCUMENT = "watchlist"
 WATCHLIST_ITEMS_SUBCOLLECTION = "items"
@@ -145,19 +147,33 @@ def delete_watchlist_symbol(db, symbol: object) -> str:
     if not ticker:
         raise ValueError("Ticker is empty.")
 
-    root_ok = False
+    aliases = hk_ticker_storage_aliases(symbol)
+    firestore_aliases = tuple(alias[:-3] if alias.endswith(".HK") else alias for alias in aliases)
+    firestore_aliases = tuple(dict.fromkeys(firestore_aliases))
+    root_ref = _root_doc_ref(db)
+    root_requires_delete = True
+    try:
+        snapshot = root_ref.get()
+        root_data = snapshot.to_dict() if snapshot.exists else {}
+        root_requires_delete = any(alias in (root_data or {}) for alias in firestore_aliases)
+    except Exception:
+        root_requires_delete = True
+
+    root_ok = not root_requires_delete
     try:
         from firebase_admin import firestore as _firestore
 
-        _root_doc_ref(db).update({ticker: _firestore.DELETE_FIELD})
+        root_ref.update({alias: _firestore.DELETE_FIELD for alias in firestore_aliases})
         root_ok = True
     except Exception:
-        root_ok = False
+        if root_requires_delete:
+            root_ok = False
 
-    try:
-        _items_collection_ref(db).document(ticker).delete()
-    except Exception:
-        pass
+    for alias in firestore_aliases:
+        try:
+            _items_collection_ref(db).document(alias).delete()
+        except Exception:
+            pass
 
     if not root_ok:
         raise RuntimeError(

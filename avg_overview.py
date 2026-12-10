@@ -9,7 +9,7 @@ from urllib.parse import quote
 import numpy as np
 import pandas as pd
 
-from trend_utils import DOWNTREND_FACTORS, is_d17_triggered, latest_d17_value
+from trend_utils import DOWNTREND_FACTORS, calculate_d17_series, is_d17_triggered, latest_d17_value
 
 
 PEAK_LOOKBACK = 212
@@ -26,15 +26,15 @@ AMP_DISPLAY_FORMAT = "{:.2f}"
 UPTREND_TRIGGER_DEV = 1.205
 
 TRIGGER_SIGNAL_DEFINITIONS = [
-    ("TS1", "下跌趨勢 Dev 低於係數後向上收復", "_TS1_downtrend_recovery"),
-    ("TS2", "上升趨勢 Dev 大於 1.205", "_TS2_uptrend_1205"),
-    ("TS3", "股價 17 個交易日內最大跌幅超過 50%", "_D17_drop_50"),
-    ("TS4", "Ttor 連續 3 天小於 40%", "_Ttor_lt40_3d"),
-    ("TS5", "Ttor 連續 3 天大於 250%", "_Ttor_gt250_3d"),
-    ("TS6", "Tamp 連續 3 天小於 40%", "_Tamp_lt40_3d"),
-    ("TS7", "預留 signal", None),
-    ("TS8", "預留 signal", None),
-    ("TS9", "預留 signal", None),
+    ("TS1", "下跌趨勢 Dev 低於係數後向上收復", "_TS1_downtrend_recovery", "_TS1_date"),
+    ("TS2", "上升趨勢 Dev 大於 1.205", "_TS2_uptrend_1205", "_TS2_date"),
+    ("TS3", "股價 17 個交易日內最大跌幅超過 50%", "_D17_drop_50", "_TS3_date"),
+    ("TS4", "Ttor 連續 3 天小於 40%", "_Ttor_lt40_3d", "_TS4_date"),
+    ("TS5", "Ttor 連續 3 天大於 250%", "_Ttor_gt250_3d", "_TS5_date"),
+    ("TS6", "Tamp 連續 3 天小於 40%", "_Tamp_lt40_3d", "_TS6_date"),
+    ("TS7", "預留 signal", None, None),
+    ("TS8", "預留 signal", None, None),
+    ("TS9", "預留 signal", None, None),
 ]
 
 
@@ -72,6 +72,8 @@ INTERNAL_ALERT_COLUMNS = [
     "_D17_drop_50",
 ]
 
+INTERNAL_SIGNAL_DATE_COLUMNS = [f"_TS{number}_date" for number in range(1, 7)]
+
 PERCENT_COLUMNS = [
     "Dpnc",
     "Dpnc/d",
@@ -104,6 +106,7 @@ SORT_MODES = [
 def _empty_result(code: object) -> Dict[str, Any]:
     result: Dict[str, Any] = {column: float("nan") for column in OVERVIEW_COLUMNS}
     result.update({column: False for column in INTERNAL_ALERT_COLUMNS})
+    result.update({column: None for column in INTERNAL_SIGNAL_DATE_COLUMNS})
     result["Code"] = str(code or "").strip().upper()
     return result
 
@@ -208,6 +211,20 @@ def _last_three_all(series: pd.Series, predicate: Any) -> bool:
     return bool(len(values) == 3 and values.notna().all() and predicate(values).all())
 
 
+def _current_true_run_start(mask: pd.Series) -> Optional[str]:
+    """Return the first trade date of the currently active True run."""
+    values = pd.Series(mask, index=mask.index).fillna(False).astype(bool)
+    if values.empty or not bool(values.iloc[-1]):
+        return None
+    start = len(values) - 1
+    while start > 0 and bool(values.iloc[start - 1]):
+        start -= 1
+    try:
+        return pd.Timestamp(values.index[start]).strftime("%Y-%m-%d")
+    except (TypeError, ValueError):
+        return None
+
+
 def calculate_avg_overview_metrics(
     df: pd.DataFrame,
     code: object,
@@ -245,7 +262,10 @@ def calculate_avg_overview_metrics(
     current_pos = len(work) - 1
     current_price = float(close.iloc[current_pos])
     result["Price"] = current_price
+    d17_series = calculate_d17_series(close)
+    d17_mask = pd.to_numeric(d17_series, errors="coerce") < -50.0
     result["_D17_drop_50"] = is_d17_triggered(latest_d17_value(close))
+    result["_TS3_date"] = _current_true_run_start(d17_mask)
 
     lookback = max(1, min(int(peak_lookback), len(work)))
     window_start = len(work) - lookback
@@ -277,6 +297,8 @@ def calculate_avg_overview_metrics(
             previous_dev <= float(factor) < current_dev
             for factor in DOWNTREND_FACTORS
         )
+        if result["_TS1_downtrend_recovery"]:
+            result["_TS1_date"] = pd.Timestamp(work.index[current_pos]).strftime("%Y-%m-%d")
 
     # TS2 reuses the buy-point definition Dev=CP/Pb.  Use the saved Pb when
     # supplied; otherwise use the same 212-row Low fallback as the stock page.
@@ -286,7 +308,9 @@ def calculate_avg_overview_metrics(
         low_window = low_window[np.isfinite(low_window) & (low_window > 0)]
         pb = float(low_window.min()) if not low_window.empty else float("nan")
     if pd.notna(pb) and np.isfinite(float(pb)) and float(pb) > 0:
-        result["_TS2_uptrend_1205"] = bool(current_price / float(pb) > UPTREND_TRIGGER_DEV)
+        uptrend_mask = (close / float(pb)) > UPTREND_TRIGGER_DEV
+        result["_TS2_uptrend_1205"] = bool(uptrend_mask.iloc[-1])
+        result["_TS2_date"] = _current_true_run_start(uptrend_mask)
 
     turnover = _as_numeric(work, "Turnover_Rate")
     amplitude = _as_numeric(work, "AMP")
@@ -297,6 +321,14 @@ def calculate_avg_overview_metrics(
     result["_Ttor_gt250_3d"] = _last_three_all(ttor_series, lambda s: s > 250.0)
     result["_Ttor_lt40_3d"] = _last_three_all(ttor_series, lambda s: s < 40.0)
     result["_Tamp_lt40_3d"] = _last_three_all(tamp_series, lambda s: s < 40.0)
+    ttor_valid = ttor_series.notna() & np.isfinite(ttor_series)
+    tamp_valid = tamp_series.notna() & np.isfinite(tamp_series)
+    ttor_lt_hits = ((ttor_series < 40.0) & ttor_valid).rolling(3, min_periods=3).sum().eq(3)
+    ttor_gt_hits = ((ttor_series > 250.0) & ttor_valid).rolling(3, min_periods=3).sum().eq(3)
+    tamp_lt_hits = ((tamp_series < 40.0) & tamp_valid).rolling(3, min_periods=3).sum().eq(3)
+    result["_TS4_date"] = _current_true_run_start(ttor_lt_hits)
+    result["_TS5_date"] = _current_true_run_start(ttor_gt_hits)
+    result["_TS6_date"] = _current_true_run_start(tamp_lt_hits)
 
     avg = _daily_average(work)
     for offset in range(SHORT_OUTPUTS):
@@ -322,7 +354,10 @@ def build_avg_overview_frame(rows: Iterable[Dict[str, Any]]) -> pd.DataFrame:
         if column not in frame.columns:
             frame[column] = False
         frame[column] = frame[column].fillna(False).astype(bool)
-    return frame[OVERVIEW_COLUMNS + INTERNAL_ALERT_COLUMNS]
+    for column in INTERNAL_SIGNAL_DATE_COLUMNS:
+        if column not in frame.columns:
+            frame[column] = None
+    return frame[OVERVIEW_COLUMNS + INTERNAL_ALERT_COLUMNS + INTERNAL_SIGNAL_DATE_COLUMNS]
 
 
 def sort_and_filter_avg_overview_frame(
@@ -357,42 +392,84 @@ def sort_and_filter_avg_overview_frame(
     return frame.sort_values(column, ascending=not descending, na_position="last", kind="stable")
 
 
-def build_trigger_signal_rows(rows: Iterable[Dict[str, Any]]) -> list[Dict[str, Any]]:
+def build_trigger_signal_rows(
+    rows: Iterable[Dict[str, Any]],
+    suppressed: Optional[Dict[str, bool]] = None,
+) -> list[Dict[str, Any]]:
     """Build TS1..TS9 rows from the shared overview calculations."""
     frame = build_avg_overview_frame(rows)
     output: list[Dict[str, Any]] = []
-    for signal_code, details, flag_column in TRIGGER_SIGNAL_DEFINITIONS:
+    suppressed = suppressed or {}
+    for signal_code, details, flag_column, date_column in TRIGGER_SIGNAL_DEFINITIONS:
         codes: list[str] = []
+        dates: list[str] = []
         if flag_column and not frame.empty:
-            codes = (
-                frame.loc[frame[flag_column].fillna(False), "Code"]
-                .dropna()
-                .astype(str)
-                .tolist()
-            )
-        output.append({"S code": signal_code, "Code": codes, "details": details})
+            active = frame.loc[frame[flag_column].fillna(False)].copy()
+            for _, row in active.iterrows():
+                code = str(row.get("Code") or "").strip().upper()
+                if not code or suppressed.get(f"{signal_code}|{code}", False):
+                    continue
+                codes.append(code)
+                date_value = row.get(date_column) if date_column else None
+                dates.append(str(date_value or "—"))
+        output.append({"S code": signal_code, "Code": codes, "Date STd": dates, "details": details})
     return output
 
 
 def render_trigger_signal_list(st_module: Any, rows: Iterable[Dict[str, Any]]) -> None:
     """Render the homepage trigger list with links to each stock data list."""
-    signal_rows = build_trigger_signal_rows(rows)
+    rows = list(rows or [])
+    frame = build_avg_overview_frame(rows)
+    session_state = getattr(st_module, "session_state", {})
+    try:
+        suppressed = dict(session_state.get("trigger_signal_suppressed", {}) or {})
+    except Exception:
+        suppressed = {}
+
+    # Reset is latched only while the same condition remains active.  Once it
+    # becomes false, re-arm that stock/signal for the next fresh trigger.
+    if not frame.empty:
+        for signal_code, _, flag_column, _ in TRIGGER_SIGNAL_DEFINITIONS:
+            if not flag_column:
+                continue
+            for _, row in frame.iterrows():
+                code = str(row.get("Code") or "").strip().upper()
+                if code and not bool(row.get(flag_column, False)):
+                    suppressed.pop(f"{signal_code}|{code}", None)
+    try:
+        session_state["trigger_signal_suppressed"] = suppressed
+    except Exception:
+        pass
+
+    signal_rows = build_trigger_signal_rows(rows, suppressed=suppressed)
     body = []
     for item in signal_rows:
         links = []
-        for code in item["Code"]:
+        dates = []
+        reset_links = []
+        for index, code in enumerate(item["Code"]):
             code_text = str(code).strip().upper()
             href = (
                 f"?wl_action=nav&amp;wl_ticker={quote(code_text)}"
                 "&amp;wl_section=data#stock-data"
             )
             links.append(f'<a href="{href}" target="_self">{escape(code_text)}</a>')
+            dates.append(escape(item["Date STd"][index]))
+            reset_href = (
+                f"?wl_action=signal_reset&amp;wl_ticker={quote(code_text)}"
+                f"&amp;signal_id={quote(item['S code'])}#trigger-signals"
+            )
+            reset_links.append(f'<a href="{reset_href}" target="_self">Reset</a>')
         code_html = "<br>".join(links) if links else "—"
+        date_html = "<br>".join(dates) if dates else "—"
+        reset_html = "<br>".join(reset_links) if reset_links else "—"
         body.append(
             "<tr>"
             f"<td>{escape(item['S code'])}</td>"
             f"<td>{code_html}</td>"
+            f"<td>{date_html}</td>"
             f"<td>{escape(item['details'])}</td>"
+            f"<td>{reset_html}</td>"
             "</tr>"
         )
     st_module.markdown(
@@ -405,9 +482,9 @@ def render_trigger_signal_list(st_module: Any, rows: Iterable[Dict[str, Any]]) -
         .trigger-signal-table td:nth-child(2){width:12rem}
         .trigger-signal-table a{font-weight:750;color:#075985;text-decoration:underline}
         </style>
-        <h3>Trigger signal list</h3>
+        <h3 id="trigger-signals">Trigger signal list</h3>
         <table class="trigger-signal-table">
-          <thead><tr><th>S code</th><th>Code</th><th>details</th></tr></thead>
+          <thead><tr><th>S code</th><th>Code</th><th>Date STd</th><th>details</th><th>Reset</th></tr></thead>
           <tbody>
         """
         + "".join(body)
