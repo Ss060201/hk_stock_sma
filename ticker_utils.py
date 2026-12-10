@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from typing import Any, Mapping
 
 
 def normalize_hk_code(symbol: object) -> str:
@@ -47,3 +48,18 @@ def hk_ticker_storage_aliases(symbol: object) -> tuple[str, ...]:
             seen.add(value)
             output.append(value)
     return tuple(output)
+
+
+def remove_hk_symbol_from_mapping(
+    watchlist: Mapping[object, Any] | None,
+    symbol: object,
+) -> dict[object, Any]:
+    """Remove exactly one HK ticker identity while preserving every other row."""
+    removed_id = normalize_hk_code(symbol)
+    if not isinstance(watchlist, Mapping):
+        return {}
+    return {
+        key: value
+        for key, value in watchlist.items()
+        if normalize_hk_code(key) != removed_id
+    }
