@@ -475,20 +475,23 @@ def render_trigger_signal_list(st_module: Any, rows: Iterable[Dict[str, Any]]) -
     st_module.markdown(
         """
         <style>
-        .trigger-signal-table{width:100%;border-collapse:collapse;margin:0 0 1rem 0}
+        .trigger-signal-table-wrap{width:100%;overflow-x:auto;-webkit-overflow-scrolling:touch;margin:0 0 1rem 0}
+        .trigger-signal-table{width:100%;min-width:44rem;border-collapse:collapse;margin:0}
         .trigger-signal-table th,.trigger-signal-table td{border:1px solid #6b7280;padding:.48rem .6rem;text-align:left;vertical-align:top}
         .trigger-signal-table th{background:#84cc16;color:#17220a}
         .trigger-signal-table td:first-child{width:5.5rem;font-weight:700}
         .trigger-signal-table td:nth-child(2){width:12rem}
+        .trigger-signal-table th:nth-child(3),.trigger-signal-table td:nth-child(3){min-width:7.25rem;white-space:nowrap}
         .trigger-signal-table a{font-weight:750;color:#075985;text-decoration:underline}
         </style>
         <h3 id="trigger-signals">Trigger signal list</h3>
+        <div class="trigger-signal-table-wrap">
         <table class="trigger-signal-table">
           <thead><tr><th>S code</th><th>Code</th><th>Date STd</th><th>details</th><th>Reset</th></tr></thead>
           <tbody>
         """
         + "".join(body)
-        + "</tbody></table>",
+        + "</tbody></table></div>",
         unsafe_allow_html=True,
     )
 
