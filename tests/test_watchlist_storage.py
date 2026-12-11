@@ -73,7 +73,7 @@ class FakeCollectionRef:
             self._documents[key] = FakeDocumentRef(self._store, key)
         return self._documents[key]
 
-    def stream(self):
+    def stream(self, timeout=None):
         prefix = self._path
         for path, node in self._store.items():
             if path[: len(prefix)] != prefix or len(path) != len(prefix) + 1:
@@ -130,6 +130,28 @@ class WatchlistStorageTests(unittest.TestCase):
         delete_watchlist_symbol(db, "0917.HK")
 
         self.assertEqual(get_watchlist_from_firestore(db), {})
+
+    def test_delete_one_symbol_preserves_every_other_favorite(self):
+        db = FakeDB()
+        for ticker in ("2586", "2631", "0917", "9903"):
+            save_watchlist_symbol(db, ticker)
+
+        delete_watchlist_symbol(db, "0917.HK")
+
+        self.assertEqual(set(get_watchlist_from_firestore(db)), {"2586", "2631", "9903"})
+
+    def test_root_watchlist_is_recovered_when_item_stream_fails(self):
+        db = FakeDB()
+        root_doc = db.collection("stock_app").document("watchlist")
+        root_doc.set({"2586": {"box1_start": "2026-12-01"}, "2631": {}})
+        items = root_doc.collection("items")
+
+        def broken_stream(timeout=None):
+            raise TimeoutError("subcollection unavailable")
+
+        items.stream = broken_stream
+
+        self.assertEqual(set(get_watchlist_from_firestore(db)), {"2586", "2631"})
 
     def test_legacy_root_document_is_migrated(self):
         db = FakeDB()
