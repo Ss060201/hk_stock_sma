@@ -467,27 +467,32 @@ def render_trigger_signal_list(st_module: Any, rows: Iterable[Dict[str, Any]]) -
             "<tr>"
             f"<td>{escape(item['S code'])}</td>"
             f"<td>{code_html}</td>"
+            f"<td>{reset_html}</td>"
             f"<td>{date_html}</td>"
             f"<td>{escape(item['details'])}</td>"
-            f"<td>{reset_html}</td>"
             "</tr>"
         )
     st_module.markdown(
         """
         <style>
         .trigger-signal-table-wrap{width:100%;overflow-x:auto;-webkit-overflow-scrolling:touch;margin:0 0 1rem 0}
-        .trigger-signal-table{width:100%;min-width:44rem;border-collapse:collapse;margin:0}
-        .trigger-signal-table th,.trigger-signal-table td{border:1px solid #6b7280;padding:.48rem .6rem;text-align:left;vertical-align:top}
+        .trigger-signal-table{width:100%;border-collapse:collapse;table-layout:fixed;margin:0}
+        .trigger-signal-table th,.trigger-signal-table td{border:1px solid #6b7280;padding:.38rem .35rem;text-align:left;vertical-align:top;line-height:1.55}
         .trigger-signal-table th{background:#84cc16;color:#17220a}
-        .trigger-signal-table td:first-child{width:5.5rem;font-weight:700}
-        .trigger-signal-table td:nth-child(2){width:12rem}
-        .trigger-signal-table th:nth-child(3),.trigger-signal-table td:nth-child(3){min-width:7.25rem;white-space:nowrap}
+        .trigger-signal-table th:nth-child(1),.trigger-signal-table td:nth-child(1){width:11%;font-weight:700;white-space:nowrap}
+        .trigger-signal-table th:nth-child(2),.trigger-signal-table td:nth-child(2){width:24%;white-space:nowrap}
+        .trigger-signal-table th:nth-child(3),.trigger-signal-table td:nth-child(3){width:15%;white-space:nowrap}
+        .trigger-signal-table th:nth-child(4),.trigger-signal-table td:nth-child(4){width:27%;white-space:nowrap}
+        .trigger-signal-table th:nth-child(5),.trigger-signal-table td:nth-child(5){width:23%;overflow-wrap:anywhere}
         .trigger-signal-table a{font-weight:750;color:#075985;text-decoration:underline}
+        @media (max-width:640px){
+          .trigger-signal-table th,.trigger-signal-table td{padding:.3rem .2rem;font-size:.76rem;line-height:1.5}
+        }
         </style>
         <h3 id="trigger-signals">Trigger signal list</h3>
         <div class="trigger-signal-table-wrap">
         <table class="trigger-signal-table">
-          <thead><tr><th>S code</th><th>Code</th><th>Date STd</th><th>details</th><th>Reset</th></tr></thead>
+          <thead><tr><th>S code</th><th>Code</th><th>Reset</th><th>Date STd</th><th>details</th></tr></thead>
           <tbody>
         """
         + "".join(body)
