@@ -232,6 +232,8 @@ class AvgOverviewTests(unittest.TestCase):
 
     def test_ts2_uses_cp_over_pb_and_strict_1205_threshold(self):
         frame = make_frame(20)
+        frame["Close"] = 10.0
+        frame["High"] = 10.0
         frame.loc[frame.index[-1], "Close"] = 12.06
         frame.loc[frame.index[-1], "High"] = 12.10
         row = calculate_avg_overview_metrics(frame, "0005", pb_value=10.0)
@@ -239,6 +241,30 @@ class AvgOverviewTests(unittest.TestCase):
         frame.loc[frame.index[-1], "Close"] = 12.05
         row_equal = calculate_avg_overview_metrics(frame, "0005", pb_value=10.0)
         self.assertFalse(row_equal["_TS2_uptrend_1205"])
+
+    def test_active_signal_auto_resets_on_fifth_trading_day_after_trigger(self):
+        frame = make_frame(10)
+        frame["Close"] = 10.0
+        frame["High"] = 10.0
+        frame.loc[frame.index[4]:, "Close"] = 13.0
+        frame.loc[frame.index[4]:, "High"] = 13.0
+
+        before_reset = calculate_avg_overview_metrics(
+            frame,
+            "0005",
+            ref_date=frame.index[8],
+            pb_value=10.0,
+        )
+        on_reset_day = calculate_avg_overview_metrics(
+            frame,
+            "0005",
+            ref_date=frame.index[9],
+            pb_value=10.0,
+        )
+
+        self.assertTrue(before_reset["_TS2_uptrend_1205"])
+        self.assertFalse(on_reset_day["_TS2_uptrend_1205"])
+        self.assertEqual(on_reset_day["_TS2_date"], frame.index[4].strftime("%Y-%m-%d"))
 
     def test_trigger_signal_rows_map_ts1_to_ts9(self):
         rows = [
@@ -275,6 +301,8 @@ class AvgOverviewTests(unittest.TestCase):
         self.assertIn("wl_action=signal_reset", fake.html)
         self.assertIn("trigger-signal-table-wrap", fake.html)
         self.assertIn("table-layout:fixed", fake.html)
+        self.assertIn("line-height:2.325", fake.html)
+        self.assertIn("line-height:2.25", fake.html)
         self.assertIn("td:nth-child(4){width:27%;white-space:nowrap}", fake.html)
         self.assertIn(
             "<th>S code</th><th>Code</th><th>Reset</th><th>Date STd</th><th>details</th>",
