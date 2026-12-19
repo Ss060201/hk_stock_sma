@@ -24,6 +24,7 @@ TTOR_DISPLAY_FORMAT = "{:.2f}"
 TUR_DISPLAY_FORMAT = "{:.3f}"
 AMP_DISPLAY_FORMAT = "{:.2f}"
 UPTREND_TRIGGER_DEV = 1.205
+SIGNAL_AUTO_RESET_TRADING_DAYS = 5
 
 TRIGGER_SIGNAL_DEFINITIONS = [
     ("TS1", "下跌趨勢 Dev 低於係數後向上收復", "_TS1_downtrend_recovery", "_TS1_date"),
@@ -225,6 +226,22 @@ def _current_true_run_start(mask: pd.Series) -> Optional[str]:
         return None
 
 
+def _signal_auto_reset_due(index: pd.Index, trigger_date: Optional[object]) -> bool:
+    """Return True on the fifth trading row after a signal first triggered."""
+    if not trigger_date or index is None or len(index) == 0:
+        return False
+    dates = pd.to_datetime(pd.Index(index), errors="coerce")
+    try:
+        trigger = pd.Timestamp(trigger_date).normalize()
+    except (TypeError, ValueError):
+        return False
+    valid_positions = np.flatnonzero(dates.notna() & (dates.normalize() == trigger))
+    if valid_positions.size == 0:
+        return False
+    trading_days_after_trigger = len(dates) - 1 - int(valid_positions[-1])
+    return trading_days_after_trigger >= SIGNAL_AUTO_RESET_TRADING_DAYS
+
+
 def calculate_avg_overview_metrics(
     df: pd.DataFrame,
     code: object,
@@ -329,6 +346,18 @@ def calculate_avg_overview_metrics(
     result["_TS4_date"] = _current_true_run_start(ttor_lt_hits)
     result["_TS5_date"] = _current_true_run_start(ttor_gt_hits)
     result["_TS6_date"] = _current_true_run_start(tamp_lt_hits)
+
+    # Keep each continuously active signal visible for five subsequent trading
+    # rows.  On the fifth trading day after its first trigger it is reset; it
+    # can appear again only after the condition clears and starts a new run.
+    for _, _, flag_column, date_column in TRIGGER_SIGNAL_DEFINITIONS:
+        if (
+            flag_column
+            and date_column
+            and bool(result.get(flag_column, False))
+            and _signal_auto_reset_due(work.index, result.get(date_column))
+        ):
+            result[flag_column] = False
 
     avg = _daily_average(work)
     for offset in range(SHORT_OUTPUTS):
@@ -477,16 +506,16 @@ def render_trigger_signal_list(st_module: Any, rows: Iterable[Dict[str, Any]]) -
         <style>
         .trigger-signal-table-wrap{width:100%;overflow-x:auto;-webkit-overflow-scrolling:touch;margin:0 0 1rem 0}
         .trigger-signal-table{width:100%;border-collapse:collapse;table-layout:fixed;margin:0}
-        .trigger-signal-table th,.trigger-signal-table td{border:1px solid #6b7280;padding:.38rem .35rem;text-align:left;vertical-align:top;line-height:1.55}
+        .trigger-signal-table th,.trigger-signal-table td{border:1px solid #6b7280;padding:.38rem .35rem;text-align:left;vertical-align:top;line-height:2.325}
         .trigger-signal-table th{background:#84cc16;color:#17220a}
         .trigger-signal-table th:nth-child(1),.trigger-signal-table td:nth-child(1){width:11%;font-weight:700;white-space:nowrap}
         .trigger-signal-table th:nth-child(2),.trigger-signal-table td:nth-child(2){width:24%;white-space:nowrap}
         .trigger-signal-table th:nth-child(3),.trigger-signal-table td:nth-child(3){width:15%;white-space:nowrap}
         .trigger-signal-table th:nth-child(4),.trigger-signal-table td:nth-child(4){width:27%;white-space:nowrap}
         .trigger-signal-table th:nth-child(5),.trigger-signal-table td:nth-child(5){width:23%;overflow-wrap:anywhere}
-        .trigger-signal-table a{font-weight:750;color:#075985;text-decoration:underline}
+        .trigger-signal-table a{display:inline-block;font-weight:750;color:#075985;text-decoration:underline}
         @media (max-width:640px){
-          .trigger-signal-table th,.trigger-signal-table td{padding:.3rem .2rem;font-size:.76rem;line-height:1.5}
+          .trigger-signal-table th,.trigger-signal-table td{padding:.3rem .2rem;font-size:.76rem;line-height:2.25}
         }
         </style>
         <h3 id="trigger-signals">Trigger signal list</h3>
