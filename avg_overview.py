@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from html import escape
 from typing import Any, Dict, Iterable, Optional
+from urllib.parse import quote
 
 import numpy as np
 import pandas as pd
@@ -445,7 +446,7 @@ def build_trigger_signal_rows(
 
 
 def render_trigger_signal_list(st_module: Any, rows: Iterable[Dict[str, Any]]) -> None:
-    """Render the homepage trigger list without forcing a full browser reload."""
+    """Render the homepage trigger list in its compact five-column table."""
     rows = list(rows or [])
     frame = build_avg_overview_frame(rows)
     session_state = getattr(st_module, "session_state", {})
@@ -470,78 +471,63 @@ def render_trigger_signal_list(st_module: Any, rows: Iterable[Dict[str, Any]]) -
         pass
 
     signal_rows = build_trigger_signal_rows(rows, suppressed=suppressed)
+    body = []
+    for item in signal_rows:
+        links = []
+        dates = []
+        reset_links = []
+        for index, code in enumerate(item["Code"]):
+            code_text = str(code).strip().upper()
+            # Use the same normal stock-page entry route as the working
+            # navigation controls.  The former wl_section/data hash forced a
+            # deep render before the page had finished loading.
+            href = f"?wl_action=nav&amp;wl_ticker={quote(code_text)}"
+            links.append(f'<a href="{href}" target="_self">{escape(code_text)}</a>')
+            dates.append(escape(item["Date STd"][index]))
+            reset_href = (
+                f"?wl_action=signal_reset&amp;wl_ticker={quote(code_text)}"
+                f"&amp;signal_id={quote(item['S code'])}#trigger-signals"
+            )
+            reset_links.append(f'<a href="{reset_href}" target="_self">Reset</a>')
+        code_html = "<br>".join(links) if links else "—"
+        date_html = "<br>".join(dates) if dates else "—"
+        reset_html = "<br>".join(reset_links) if reset_links else "—"
+        body.append(
+            "<tr>"
+            f"<td>{escape(item['S code'])}</td>"
+            f"<td>{code_html}</td>"
+            f"<td>{reset_html}</td>"
+            f"<td>{date_html}</td>"
+            f"<td>{escape(item['details'])}</td>"
+            "</tr>"
+        )
     st_module.markdown(
         """
         <style>
-        .trigger-grid-head{background:#84cc16;color:#17220a;font-weight:750;padding:.55rem .35rem;min-height:2.6rem}
-        .trigger-grid-cell{padding:.3rem .2rem;line-height:2.325;overflow-wrap:anywhere}
+        .trigger-signal-table-wrap{width:100%;overflow-x:auto;-webkit-overflow-scrolling:touch;margin:0 0 1rem 0}
+        .trigger-signal-table{width:100%;border-collapse:collapse;table-layout:fixed;margin:0}
+        .trigger-signal-table th,.trigger-signal-table td{border:1px solid #6b7280;padding:.38rem .35rem;text-align:left;vertical-align:top;line-height:2.325}
+        .trigger-signal-table th{background:#84cc16;color:#17220a}
+        .trigger-signal-table th:nth-child(1),.trigger-signal-table td:nth-child(1){width:11%;font-weight:700;white-space:nowrap}
+        .trigger-signal-table th:nth-child(2),.trigger-signal-table td:nth-child(2){width:24%;white-space:nowrap}
+        .trigger-signal-table th:nth-child(3),.trigger-signal-table td:nth-child(3){width:15%;white-space:nowrap}
+        .trigger-signal-table th:nth-child(4),.trigger-signal-table td:nth-child(4){width:27%;white-space:nowrap}
+        .trigger-signal-table th:nth-child(5),.trigger-signal-table td:nth-child(5){width:23%;overflow-wrap:anywhere}
+        .trigger-signal-table a{display:inline-block;font-weight:750;color:#075985;text-decoration:underline}
         @media (max-width:640px){
-          .trigger-grid-head{padding:.4rem .15rem;font-size:.76rem}
-          .trigger-grid-cell{padding:.2rem .1rem;font-size:.76rem;line-height:2.25}
+          .trigger-signal-table th,.trigger-signal-table td{padding:.3rem .2rem;font-size:.76rem;line-height:2.25}
         }
         </style>
         <h3 id="trigger-signals">Trigger signal list</h3>
-        """,
+        <div class="trigger-signal-table-wrap">
+        <table class="trigger-signal-table">
+          <thead><tr><th>S code</th><th>Code</th><th>Reset</th><th>Date STd</th><th>details</th></tr></thead>
+          <tbody>
+        """
+        + "".join(body)
+        + "</tbody></table></div>",
         unsafe_allow_html=True,
     )
-
-    column_widths = [0.7, 1.45, 0.9, 1.45, 2.0]
-    headers = st_module.columns(column_widths, gap="small")
-    for column, label in zip(headers, ("S code", "Code", "Reset", "Date STd", "details")):
-        column.markdown(f'<div class="trigger-grid-head">{label}</div>', unsafe_allow_html=True)
-
-    for item in signal_rows:
-        codes = list(item["Code"] or [])
-        row_count = max(1, len(codes))
-        for index in range(row_count):
-            columns = st_module.columns(column_widths, gap="small")
-            signal_code = item["S code"] if index == 0 else ""
-            details = item["details"] if index == 0 else ""
-            columns[0].markdown(
-                f'<div class="trigger-grid-cell"><strong>{escape(signal_code)}</strong></div>',
-                unsafe_allow_html=True,
-            )
-            columns[4].markdown(
-                f'<div class="trigger-grid-cell">{escape(details)}</div>',
-                unsafe_allow_html=True,
-            )
-            if not codes:
-                for empty_column in columns[1:4]:
-                    empty_column.markdown('<div class="trigger-grid-cell">—</div>', unsafe_allow_html=True)
-                continue
-
-            code_text = str(codes[index]).strip().upper()
-            widget_code = "".join(ch if ch.isalnum() else "_" for ch in code_text)
-            if columns[1].button(
-                code_text,
-                key=f"trigger_nav_{item['S code']}_{widget_code}",
-                use_container_width=True,
-            ):
-                clean_code = code_text[:-3] if code_text.endswith(".HK") else code_text
-                session_state["current_view"] = clean_code
-                # Desktop routing uses current_page; the mobile app safely ignores it.
-                session_state["current_page"] = "stock"
-                session_state["stock_section"] = "header"
-                session_state["pending_scroll_target"] = "stock-data"
-                session_state["pending_scroll_token"] = int(
-                    session_state.get("pending_scroll_token", 0)
-                ) + 1
-                session_state["pending_scroll_target_m"] = "stock-data"
-                st_module.rerun()
-
-            if columns[2].button(
-                "Reset",
-                key=f"trigger_reset_{item['S code']}_{widget_code}",
-                use_container_width=True,
-            ):
-                suppressed[f"{item['S code']}|{code_text}"] = True
-                session_state["trigger_signal_suppressed"] = suppressed
-                st_module.rerun()
-
-            columns[3].markdown(
-                f'<div class="trigger-grid-cell">{escape(str(item["Date STd"][index]))}</div>',
-                unsafe_allow_html=True,
-            )
 
 
 def render_avg_overview_table(st_module: Any, rows: Iterable[Dict[str, Any]], key: str) -> None:
