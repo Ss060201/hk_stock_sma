@@ -279,36 +279,48 @@ class AvgOverviewTests(unittest.TestCase):
         self.assertEqual(signals[6]["Code"], [])
         self.assertEqual(signals[6]["Date STd"], [])
 
-    def test_trigger_signal_renderer_links_to_stock_data_list(self):
+    def test_trigger_signal_renderer_uses_in_session_stock_navigation(self):
+        class FakeColumn:
+            def __init__(self, owner):
+                self.owner = owner
+
+            def markdown(self, value, **kwargs):
+                self.owner.html += value
+
+            def button(self, label, key, **kwargs):
+                self.owner.button_keys.append(key)
+                return key == self.owner.clicked_key
+
         class FakeStreamlit:
-            def __init__(self):
+            def __init__(self, clicked_key=None):
                 self.html = ""
                 self.session_state = {}
+                self.clicked_key = clicked_key
+                self.button_keys = []
+                self.rerun_called = False
 
             def markdown(self, value, **kwargs):
                 self.html += value
 
-        fake = FakeStreamlit()
+            def columns(self, widths, **kwargs):
+                return [FakeColumn(self) for _ in widths]
+
+            def rerun(self):
+                self.rerun_called = True
+
+        fake = FakeStreamlit(clicked_key="trigger_nav_TS3_0005_HK")
         render_trigger_signal_list(
             fake,
             [{"Code": "0005.HK", "_D17_drop_50": True, "_TS3_date": "2026-12-09"}],
         )
         self.assertIn("Trigger signal list", fake.html)
-        self.assertIn("wl_ticker=0005.HK", fake.html)
-        self.assertIn("wl_section=data#stock-data", fake.html)
-        self.assertIn("Date STd", fake.html)
+        self.assertIn("trigger_nav_TS3_0005_HK", fake.button_keys)
+        self.assertIn("trigger_reset_TS3_0005_HK", fake.button_keys)
         self.assertIn("2026-12-09", fake.html)
-        self.assertIn("wl_action=signal_reset", fake.html)
-        self.assertIn("trigger-signal-table-wrap", fake.html)
-        self.assertIn("table-layout:fixed", fake.html)
-        self.assertIn("line-height:2.325", fake.html)
-        self.assertIn("line-height:2.25", fake.html)
-        self.assertIn("td:nth-child(4){width:27%;white-space:nowrap}", fake.html)
-        self.assertIn(
-            "<th>S code</th><th>Code</th><th>Reset</th><th>Date STd</th><th>details</th>",
-            fake.html,
-        )
-        self.assertLess(fake.html.index("wl_action=signal_reset"), fake.html.index("2026-12-09"))
+        self.assertEqual(fake.session_state["current_view"], "0005")
+        self.assertEqual(fake.session_state["current_page"], "stock")
+        self.assertEqual(fake.session_state["pending_scroll_target"], "stock-data")
+        self.assertTrue(fake.rerun_called)
 
     def test_reset_suppresses_active_signal_until_condition_clears(self):
         active = [{"Code": "0005.HK", "_D17_drop_50": True, "_TS3_date": "2026-12-09"}]
@@ -322,6 +334,16 @@ class AvgOverviewTests(unittest.TestCase):
 
             def markdown(self, value, **kwargs):
                 pass
+
+            def columns(self, widths, **kwargs):
+                class FakeColumn:
+                    def markdown(self, value, **kwargs):
+                        pass
+
+                    def button(self, label, key, **kwargs):
+                        return False
+
+                return [FakeColumn() for _ in widths]
 
         fake = FakeStreamlit()
         render_trigger_signal_list(fake, cleared)
