@@ -57,6 +57,12 @@ from trend_utils import (
     is_d17_triggered,
     latest_d17_value,
 )
+from williams_data import (
+    clear_williams_cache,
+    get_williams_hourly,
+    get_williams_hourly_batch,
+)
+from williams_signals import render_williams_data_list
 from watchlist_storage import (
     delete_watchlist_symbol,
     get_watchlist_from_firestore,
@@ -4314,6 +4320,7 @@ def _compute_home_snapshot_for_stock(
     df: pd.DataFrame,
     share_base,
     pb_value: Optional[object] = None,
+    hourly_data: Optional[pd.DataFrame] = None,
 ) -> Optional[Dict[str, Any]]:
     if df is None or df.empty or len(df) < 2:
         return None
@@ -4453,7 +4460,7 @@ def _compute_home_snapshot_for_stock(
                 tor = float("nan")
             tor_values[f"TOR {p}"] = float(tor) if pd.notna(tor) else float("nan")
 
-    avg_overview = calculate_avg_overview_metrics(work_df, ticker, pb_value=pb_value)
+    avg_overview = calculate_avg_overview_metrics(work_df, ticker, pb_value=pb_value, hourly_data=hourly_data)
 
     dev_history = []
     history_start = max(0, len(work_df) - 6)
@@ -4516,7 +4523,7 @@ def _compute_home_snapshot_for_stock(
         },
     }
 
-@st.cache_data(ttl=3600, show_spinner=False)
+@st.cache_data(ttl=900, show_spinner=False)
 def get_home_watchlist_snapshot(
     watchlist_codes: List[str],
     ref_date: str,
@@ -4544,6 +4551,8 @@ def get_home_watchlist_snapshot(
     except Exception:
         pass
 
+    hourly_results = get_williams_hourly_batch(watchlist_codes, ref_date)
+    hourly_diagnostics = {str(code): source for code, (frame, source) in hourly_results.items() if frame.empty}
     for ticker in watchlist_codes:
         yt = get_yahoo_ticker(ticker)
         try:
@@ -4580,6 +4589,7 @@ def get_home_watchlist_snapshot(
             df,
             share_base,
             pb_value=(buy_point_pbs or {}).get(ticker),
+            hourly_data=hourly_results.get(ticker, (None, ""))[0],
         )
         if not snapshot:
             diagnostic[ticker] = f"有效交易日不足：載入 {raw_len} 列，過濾 NaN/0 後不足 2 列可計算（Yahoo: {yt}，SQLite pre: {prefetched_status.get(str(ticker), 'N/A')}）"
@@ -4588,13 +4598,15 @@ def get_home_watchlist_snapshot(
             continue
         summaries.append(snapshot["summary"])
         avg_overview_rows.append(snapshot["avg_overview"])
+        if not snapshot["avg_overview"].get("_williams_hourly_ready", False):
+            hourly_diagnostics.setdefault(str(ticker), hourly_results.get(ticker, (None, "無資料"))[1] + "：最近 28 個 Williams 小時值不足")
         details[ticker] = snapshot["detail"]
         # Success: if fetched from live download, small randomized delay to avoid hammering Yahoo.
         # If read from SQLite cache, skip delay entirely to keep home page instant.
         if not is_cached:
             time.sleep(random.uniform(0.35, 0.95))
 
-    return {"summaries": summaries, "avg_overview": avg_overview_rows, "details": details, "diagnostic": diagnostic}
+    return {"summaries": summaries, "avg_overview": avg_overview_rows, "details": details, "diagnostic": diagnostic, "hourly_diagnostics": hourly_diagnostics}
 
 def set_current_page(page: str, code: Optional[str] = None):
     # ☢️ L6256 KeyError 紅屏修復 #2：set_current_page 可能在 Nav 點擊時被呼叫（L6250），當時 session_state 可能不完整
@@ -5241,7 +5253,7 @@ def calc_pmax_index6_matrix(df: pd.DataFrame,
                 _dv = dev_dict.get(k)
                 if _dv is not None and isinstance(_dv, float) and np.isfinite(_dv):
                     _dev_flist.append(float(_dv))
-            if _dev_flist:
+            if len(_dev_flist) == 6:
                 avg_dev = float(sum(_dev_flist)) / 6.0
             else:
                 avg_dev = float("nan")
@@ -7117,10 +7129,12 @@ elif current_page == "home":
         c_btn_1, c_btn_2, c_btn_3 = st.columns([1, 1, 1.2])
         with c_btn_1:
             if st.button("🔄 刷新所有數據", use_container_width=True, key="home_refresh_soft"):
+                clear_williams_cache()
                 get_home_watchlist_snapshot.clear()
                 st.rerun()
         with c_btn_3:
             if st.button("🛠️ 強制更新數據（防呆）", use_container_width=True, key="home_force_bang"):
+                clear_williams_cache()
                 _wls = list(watchlist_list or [])
                 try:
                     _cc2 = st.session_state.get("current_view") or ""
@@ -7148,6 +7162,10 @@ elif current_page == "home":
                 for tk, msg in sorted(diagnostic.items()):
                     st.caption(f"- `{tk}`：{msg}")
 
+        if snapshot.get("hourly_diagnostics"):
+            with st.expander("⚠️ 部分收藏股缺少小時 Williams 數據（TS3/8/9 可能無法判定）"):
+                for _code, _reason in snapshot["hourly_diagnostics"].items():
+                    st.caption(f"{_code}：{_reason}")
         render_trigger_signal_list(st, avg_overview_rows)
         render_avg_overview_table(st, avg_overview_rows, key="avg_overview_desktop")
         if avg_overview_rows:
@@ -7551,6 +7569,7 @@ elif current_page == "stock":
                 pass
             st.rerun()
         if st.button("🔄 刷新", use_container_width=True, key="stock_soft_refresh"):
+            clear_williams_cache()
             try:
                 get_data_v7.clear()
             except Exception:
@@ -7861,6 +7880,9 @@ elif current_page == "stock":
             st.write("---")
             tab_data, tab_backtest = st.tabs(["📋 數據列表", "🧪 歷史回測"])
             with tab_data:
+                _wr_hours, _wr_source = get_williams_hourly(current_code, st.session_state.ref_date)
+                render_williams_data_list(st, df, _wr_hours, st.session_state.ref_date, _wr_source)
+                st.write("")
                 # ---- L4 第 1 塊（批准 APP-20260829-001-PMAX6DEV）：Pmax(212) 20 固定格點 × Dev0~5 六欄 12 日時序雙層並排
                 try:
                     pm6_matrix = calc_pmax_index6_matrix(df, pmax_window=212, avg_window=3,

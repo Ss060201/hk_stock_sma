@@ -51,6 +51,12 @@ from trend_utils import (
     calculate_d17_series,
     is_d17_triggered,
 )
+from williams_data import (
+    clear_williams_cache,
+    get_williams_hourly,
+    get_williams_hourly_batch,
+)
+from williams_signals import render_williams_data_list
 from watchlist_storage import (
     delete_watchlist_symbol,
     get_watchlist_from_firestore,
@@ -1678,7 +1684,7 @@ def calc_pmax_index6_matrix_m(df: pd.DataFrame,
                 _dv = dev_dict.get(k)
                 if _dv is not None and isinstance(_dv, float) and np.isfinite(_dv):
                     _dev_flist_m.append(float(_dv))
-            if _dev_flist_m:
+            if len(_dev_flist_m) == 6:
                 avg_dev_m = float(sum(_dev_flist_m)) / 6.0
             else:
                 avg_dev_m = float("nan")
@@ -2807,9 +2813,11 @@ if not current_code:
         clicked = action_buttons(buttons, layout="auto")
         
         if clicked == "refresh":
-            st.cache_clear()
+            clear_williams_cache()
+            st.cache_data.clear()
             st.rerun()
         elif clicked == "force_bang":
+            clear_williams_cache()
             _wls_m = list(watchlist_list or [])
             try:
                 st.cache_data.clear()
@@ -2943,6 +2951,10 @@ if not current_code:
                 pass
 
         # Shared Avg overview. Ttor/Tamp use exactly t-14..t-1, never t.
+        _hourly_results_m = get_williams_hourly_batch(
+            [p["ticker"] for p in _rows_payload_m if p and isinstance(p.get("df"), pd.DataFrame)],
+            _ref_date_m,
+        )
         _avg_overview_rows_m = []
         if _all_done_m:
             for _payload_m in _rows_payload_m:
@@ -2966,6 +2978,7 @@ if not current_code:
                             _df_avg_m,
                             _payload_m.get("ticker"),
                             ref_date=_ref_date_m,
+                            hourly_data=_hourly_results_m.get(_payload_m.get("ticker"), (None, ""))[0],
                             pb_value=(
                                 (watchlist_data.get(_payload_m.get("ticker"), {}) or {}).get("buy_point_pb")
                             ),
@@ -2974,6 +2987,15 @@ if not current_code:
                 except Exception:
                     continue
 
+        _hourly_missing_m = {code: source for code, (frame, source) in _hourly_results_m.items() if frame.empty}
+        for _row_m in _avg_overview_rows_m:
+            if not _row_m.get("_williams_hourly_ready", False):
+                _code_m = _row_m["Code"]
+                _hourly_missing_m.setdefault(_code_m, "最近 28 個 Williams 小時值不足")
+        if _hourly_missing_m:
+            with st.expander("⚠️ 部分收藏股缺少小時 Williams 數據（TS3/8/9 可能無法判定）"):
+                for _code_m, _reason_m in _hourly_missing_m.items():
+                    st.caption(f"{_code_m}：{_reason_m}")
         render_trigger_signal_list(st, _avg_overview_rows_m)
         render_avg_overview_table(st, _avg_overview_rows_m, key="avg_overview_mobile")
         if _avg_overview_rows_m:
@@ -4150,6 +4172,10 @@ else:
                     pass
         except Exception as exc_buy:
             st.info(f"上升趨勢34×7矩陣暫時無法渲染：{type(exc_buy).__name__}: {str(exc_buy)[:160]}")
+        st.write("")
+
+        _wr_hours_m, _wr_source_m = get_williams_hourly(current_code, st.session_state.ref_date)
+        render_williams_data_list(st, df, _wr_hours_m, st.session_state.ref_date, _wr_source_m)
         st.write("")
 
         # ---- L4 第 3 塊：最近 40 日數據列表（2026-09-02 格式校準：YYMMDD；Close→CP；TUR3；Amp2）
