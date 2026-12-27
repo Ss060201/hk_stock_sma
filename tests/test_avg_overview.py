@@ -218,6 +218,7 @@ class AvgOverviewTests(unittest.TestCase):
         frame["High"] = frame["Close"]
         row = calculate_avg_overview_metrics(frame, "0005")
         self.assertTrue(row["_D17_drop_50"])
+        self.assertFalse(row["_TS3_williams_bottom"])  # D17 alone is no longer TS3.
 
         frame.loc[frame.index[-1], ["Close", "High"]] = 51.0
         row_not_triggered = calculate_avg_overview_metrics(frame, "0005")
@@ -269,7 +270,7 @@ class AvgOverviewTests(unittest.TestCase):
     def test_trigger_signal_rows_map_ts1_to_ts9(self):
         rows = [
             {"Code": "0005.HK", "_TS1_downtrend_recovery": True, "_Ttor_lt40_3d": True},
-            {"Code": "0700.HK", "_TS2_uptrend_1205": True, "_D17_drop_50": True},
+            {"Code": "0700.HK", "_TS2_uptrend_1205": True, "_TS3_williams_bottom": True},
         ]
         signals = build_trigger_signal_rows(rows)
         self.assertEqual([row["S code"] for row in signals], [f"TS{i}" for i in range(1, 10)])
@@ -291,7 +292,7 @@ class AvgOverviewTests(unittest.TestCase):
         fake = FakeStreamlit()
         render_trigger_signal_list(
             fake,
-            [{"Code": "0005.HK", "_D17_drop_50": True, "_TS3_date": "2026-12-09"}],
+            [{"Code": "0005.HK", "_TS3_williams_bottom": True, "_TS3_date": "2026-12-09"}],
         )
         self.assertIn("Trigger signal list", fake.html)
         self.assertIn("wl_ticker=0005.HK", fake.html)
@@ -309,10 +310,10 @@ class AvgOverviewTests(unittest.TestCase):
         )
 
     def test_reset_suppresses_active_signal_until_condition_clears(self):
-        active = [{"Code": "0005.HK", "_D17_drop_50": True, "_TS3_date": "2026-12-09"}]
+        active = [{"Code": "0005.HK", "_TS3_williams_bottom": True, "_TS3_date": "2026-12-09"}]
         suppressed = {"TS3|0005.HK": True}
         self.assertEqual(build_trigger_signal_rows(active, suppressed)[2]["Code"], [])
-        cleared = [{"Code": "0005.HK", "_D17_drop_50": False}]
+        cleared = [{"Code": "0005.HK", "_TS3_williams_bottom": False}]
 
         class FakeStreamlit:
             def __init__(self):
@@ -330,7 +331,8 @@ class AvgOverviewTests(unittest.TestCase):
         frame["Close"] = [100.0] + [90.0] * 16 + [49.0]
         frame["High"] = frame["Close"]
         row = calculate_avg_overview_metrics(frame, "0005")
-        self.assertEqual(row["_TS3_date"], frame.index[-1].strftime("%Y-%m-%d"))
+        self.assertIsNone(row["_TS3_date"])  # Need a Wd/Wh-confirmed trigger.
+        self.assertTrue(row["_D17_drop_50"])
 
 
 if __name__ == "__main__":

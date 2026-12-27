@@ -9,7 +9,8 @@ from urllib.parse import quote
 import numpy as np
 import pandas as pd
 
-from trend_utils import DOWNTREND_FACTORS, calculate_d17_series, is_d17_triggered, latest_d17_value
+from trend_utils import DOWNTREND_FACTORS, is_d17_triggered, latest_d17_value
+from williams_signals import calculate_new_trigger_signals
 
 
 PEAK_LOOKBACK = 212
@@ -29,13 +30,13 @@ SIGNAL_AUTO_RESET_TRADING_DAYS = 5
 TRIGGER_SIGNAL_DEFINITIONS = [
     ("TS1", "下跌趨勢 Dev 低於係數後向上收復", "_TS1_downtrend_recovery", "_TS1_date"),
     ("TS2", "上升趨勢 Dev 大於 1.205", "_TS2_uptrend_1205", "_TS2_date"),
-    ("TS3", "股價 17 個交易日內最大跌幅超過 50%", "_D17_drop_50", "_TS3_date"),
+    ("TS3", "D17 跌幅 > 50% 且 Wd < -98，收市後計數 28 個 Wh，Wh 為最近 28 個最低值", "_TS3_williams_bottom", "_TS3_date"),
     ("TS4", "Ttor 連續 3 天小於 40%", "_Ttor_lt40_3d", "_TS4_date"),
     ("TS5", "Ttor 連續 3 天大於 250%", "_Ttor_gt250_3d", "_TS5_date"),
     ("TS6", "Tamp 連續 3 天小於 40%", "_Tamp_lt40_3d", "_TS6_date"),
-    ("TS7", "預留 signal", None, None),
-    ("TS8", "預留 signal", None, None),
-    ("TS9", "預留 signal", None, None),
+    ("TS7", "AvgDev 連續超過 14 個交易日 < 0，其後首次 > 0", "_TS7_avgdev_recovery", "_TS7_date"),
+    ("TS8", "Dev=(P-Pmax57)/Pmax57 < -0.306；Wd < -98 起計，28 日內維持 -100 至 -80、連續 10 日 < -96；最近 28 Wh 從 -100 回升", "_TS8_williams_rebound", "_TS8_date"),
+    ("TS9", "最新 Wh 為最近 28 個小時級別 Williams 指數的最低值", "_TS9_williams_low", "_TS9_date"),
 ]
 
 
@@ -71,9 +72,13 @@ INTERNAL_ALERT_COLUMNS = [
     "_Ttor_lt40_3d",
     "_Tamp_lt40_3d",
     "_D17_drop_50",
+    "_TS3_williams_bottom",
+    "_TS7_avgdev_recovery",
+    "_TS8_williams_rebound",
+    "_TS9_williams_low",
 ]
 
-INTERNAL_SIGNAL_DATE_COLUMNS = [f"_TS{number}_date" for number in range(1, 7)]
+INTERNAL_SIGNAL_DATE_COLUMNS = [f"_TS{number}_date" for number in range(1, 10)]
 
 PERCENT_COLUMNS = [
     "Dpnc",
@@ -108,6 +113,7 @@ def _empty_result(code: object) -> Dict[str, Any]:
     result: Dict[str, Any] = {column: float("nan") for column in OVERVIEW_COLUMNS}
     result.update({column: False for column in INTERNAL_ALERT_COLUMNS})
     result.update({column: None for column in INTERNAL_SIGNAL_DATE_COLUMNS})
+    result["_williams_hourly_ready"] = False
     result["Code"] = str(code or "").strip().upper()
     return result
 
@@ -248,6 +254,8 @@ def calculate_avg_overview_metrics(
     ref_date: Optional[object] = None,
     peak_lookback: int = PEAK_LOOKBACK,
     pb_value: Optional[object] = None,
+    hourly_data: Optional[pd.DataFrame] = None,
+    now: Optional[object] = None,
 ) -> Dict[str, Any]:
     """Calculate one row for the Avg overview.
 
@@ -269,6 +277,7 @@ def calculate_avg_overview_metrics(
         except (TypeError, ValueError):
             return result
 
+    signal_work = work.copy()  # do not bridge missing daily values in TS7
     close = _as_numeric(work, "Close")
     work = work.loc[close.notna() & np.isfinite(close) & (close != 0)].copy()
     if work.empty:
@@ -279,10 +288,9 @@ def calculate_avg_overview_metrics(
     current_pos = len(work) - 1
     current_price = float(close.iloc[current_pos])
     result["Price"] = current_price
-    d17_series = calculate_d17_series(close)
-    d17_mask = pd.to_numeric(d17_series, errors="coerce") < -50.0
+    # Keep D17 as an independent diagnostic; it is no longer sufficient for TS3.
     result["_D17_drop_50"] = is_d17_triggered(latest_d17_value(close))
-    result["_TS3_date"] = _current_true_run_start(d17_mask)
+    result.update(calculate_new_trigger_signals(signal_work, hourly_data, ref_date, now))
 
     lookback = max(1, min(int(peak_lookback), len(work)))
     window_start = len(work) - lookback
