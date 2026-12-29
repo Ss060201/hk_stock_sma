@@ -59,10 +59,9 @@ from trend_utils import (
 )
 from williams_data import (
     clear_williams_cache,
-    get_williams_hourly,
     get_williams_hourly_batch,
 )
-from williams_signals import render_williams_data_list
+from williams_signals import render_live_williams_data_list
 from watchlist_storage import (
     delete_watchlist_symbol,
     get_watchlist_from_firestore,
@@ -4523,7 +4522,7 @@ def _compute_home_snapshot_for_stock(
         },
     }
 
-@st.cache_data(ttl=900, show_spinner=False)
+@st.cache_data(ttl=300, show_spinner=False)
 def get_home_watchlist_snapshot(
     watchlist_codes: List[str],
     ref_date: str,
@@ -7558,6 +7557,7 @@ elif current_page == "stock":
                 if update_stock_in_db(current_code):
                     st.rerun()
         if st.button("🛠️ 強制更新此股", use_container_width=True, key="stock_force_bang_this"):
+            clear_williams_cache()
             _wl_this = [current_code]
             _bok_t, _bmsg_t = _perform_force_refresh_bang(_wl_this)
             try:
@@ -7880,8 +7880,7 @@ elif current_page == "stock":
             st.write("---")
             tab_data, tab_backtest = st.tabs(["📋 數據列表", "🧪 歷史回測"])
             with tab_data:
-                _wr_hours, _wr_source = get_williams_hourly(current_code, st.session_state.ref_date)
-                render_williams_data_list(st, df, _wr_hours, st.session_state.ref_date, _wr_source)
+                render_live_williams_data_list(st, df, current_code, st.session_state.ref_date)
                 st.write("")
                 # ---- L4 第 1 塊（批准 APP-20260829-001-PMAX6DEV）：Pmax(212) 20 固定格點 × Dev0~5 六欄 12 日時序雙層並排
                 try:
