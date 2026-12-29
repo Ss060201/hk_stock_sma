@@ -53,10 +53,9 @@ from trend_utils import (
 )
 from williams_data import (
     clear_williams_cache,
-    get_williams_hourly,
     get_williams_hourly_batch,
 )
-from williams_signals import render_williams_data_list
+from williams_signals import render_live_williams_data_list
 from watchlist_storage import (
     delete_watchlist_symbol,
     get_watchlist_from_firestore,
@@ -3169,6 +3168,7 @@ else:
                 st.session_state.current_view = ""
                 st.rerun()
             if st.button("🔄", use_container_width=True, key="mobile_soft_refresh"):
+                clear_williams_cache()
                 try:
                     st.cache_data.clear()
                 except Exception:
@@ -3187,6 +3187,7 @@ else:
                 if action_ok:
                     st.rerun()
             if st.button("🛠️", use_container_width=True, key="mobile_force_bang"):
+                clear_williams_cache()
                 _wl_m_this = [current_code]
                 try:
                     st.cache_data.clear()
@@ -3227,6 +3228,7 @@ else:
                     if update_stock_in_db(current_code):
                         st.rerun()
             if st.button("🛠️ 強制更新此股", use_container_width=True, key="stock_d_force"):
+                clear_williams_cache()
                 _wl_mt2 = [current_code]
                 try:
                     st.cache_data.clear()
@@ -3251,6 +3253,7 @@ else:
                     pass
                 st.rerun()
             if st.button("🔄 刷新", use_container_width=True, key="stock_d_refresh"):
+                clear_williams_cache()
                 try:
                     st.cache_data.clear()
                 except Exception:
@@ -4174,8 +4177,7 @@ else:
             st.info(f"上升趨勢34×7矩陣暫時無法渲染：{type(exc_buy).__name__}: {str(exc_buy)[:160]}")
         st.write("")
 
-        _wr_hours_m, _wr_source_m = get_williams_hourly(current_code, st.session_state.ref_date)
-        render_williams_data_list(st, df, _wr_hours_m, st.session_state.ref_date, _wr_source_m)
+        render_live_williams_data_list(st, df, current_code, st.session_state.ref_date, mobile=is_mobile)
         st.write("")
 
         # ---- L4 第 3 塊：最近 40 日數據列表（2026-09-02 格式校準：YYMMDD；Close→CP；TUR3；Amp2）
